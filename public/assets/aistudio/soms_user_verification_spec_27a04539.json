@@ -1,0 +1,44 @@
+{
+  "task": "Update user registration and login only. Do not change other features, data or item codes.",
+  "rule": "No user account is complete or active until the user verifies EITHER email OR contact number.",
+  "appliesTo": "All roles, including existing users",
+  "authenticationProvider": "Firebase Authentication",
+  "registrationFields": [
+    { "name": "fullName", "label": "Full Name", "type": "text", "required": true },
+    { "name": "employeeId", "label": "User ID / Employee No", "type": "text", "required": true, "unique": true },
+    { "name": "email", "label": "Email", "type": "email", "required": true, "unique": true },
+    { "name": "contactNumber", "label": "Contact Number", "type": "tel", "required": true, "unique": true, "accepts": ["07XXXXXXXX", "+947XXXXXXXX"], "storeAs": "+947XXXXXXXX" },
+    { "name": "password", "label": "Password", "type": "password", "required": true },
+    { "name": "confirmPassword", "label": "Confirm Password", "type": "password", "required": true },
+    { "name": "verificationMethod", "label": "Verify By", "type": "choice", "required": true, "options": ["Email", "Contact Number"] }
+  ],
+  "verification": {
+    "email": {
+      "method": "Firebase verification link",
+      "screenActions": ["Resend", "I have verified"],
+      "successCheck": "Reload user and confirm emailVerified is true"
+    },
+    "contactNumber": {
+      "method": "SMS OTP with Firebase Phone Authentication and reCAPTCHA",
+      "linkToSameAccount": true,
+      "resendAfterSeconds": 60,
+      "note": "May require a paid upgrade"
+    }
+  },
+  "accountStatus": {
+    "beforeVerification": "Pending Verification",
+    "afterVerification": "Verified",
+    "record": ["verificationMethod", "verifiedDateTime"]
+  },
+  "loginRules": [
+    "Block unverified users and show only the verification screen",
+    "Existing users must verify at their next login"
+  ],
+  "security": [
+    "Enforce in Firestore Security Rules: request.auth.token.email_verified == true || request.auth.token.phone_number != null",
+    "Users cannot edit their own role or verification status",
+    "Never store passwords or OTPs in the database"
+  ],
+  "adminUserList": ["name", "role", "email", "contactNumber", "verificationMethod", "status"],
+  "beforeMakingChanges": "List the files to be changed and explain how existing accounts will move to Firebase Authentication."
+}

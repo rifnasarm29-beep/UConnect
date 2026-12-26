@@ -1,3 +1,4 @@
+import { apiUrl, ApiBackendUnreachableError, parseApiJson } from './apiUrl.ts';
 import { getActiveBearerToken } from './awsAuthClient.ts';
 
 export type DocumentData = Record<string, any>;
@@ -193,7 +194,7 @@ async function dbPost<T>(endpoint: string, body: Record<string, unknown>): Promi
       if (token) {
         headers.Authorization = `Bearer ${token}`;
       }
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -202,12 +203,15 @@ async function dbPost<T>(endpoint: string, body: Record<string, unknown>): Promi
         await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
         continue;
       }
-      const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+      const json = await parseApiJson<T>(res, endpoint);
       if (!res.ok) {
         throw new Error(json.error || `Database request failed (${res.status}).`);
       }
       return json;
     } catch (err) {
+      if (err instanceof ApiBackendUnreachableError) {
+        throw err;
+      }
       if (err instanceof TypeError && attempt + 1 < maxAttempts) {
         await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
         continue;

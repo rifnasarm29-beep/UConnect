@@ -199,7 +199,11 @@ function createProofToken(uid: string, email: string, method: 'totp' | 'email_ot
   return `v2fa_${crypto.createHash('sha256').update(token).digest('hex').slice(0, 48)}`;
 }
 
-async function sendSmtpEmail(toEmail: string, code: string): Promise<boolean> {
+async function sendSmtpEmail(
+  toEmail: string,
+  code: string,
+  purpose: '2fa' | 'password_reset' = '2fa'
+): Promise<boolean> {
   const host = process.env.SMTP_HOST;
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
@@ -215,14 +219,25 @@ async function sendSmtpEmail(toEmail: string, code: string): Promise<boolean> {
     auth: { user, pass },
   });
 
+  const isReset = purpose === 'password_reset';
+  const subject = isReset
+    ? 'UConnect — Staff Password Reset Code'
+    : 'UConnect — Account Verification Code';
+  const heading = isReset
+    ? 'Ultra Aluminium Pvt Ltd — Password Reset'
+    : 'Ultra Aluminium Pvt Ltd — Verification';
+  const lead = isReset
+    ? 'Use the 6-digit reset code below to set a new password for your UConnect staff account:'
+    : 'Use the 6-digit code below to complete your two-step account verification:';
+
   await transporter.sendMail({
     from: process.env.SMTP_FROM || `UConnect — Ultra Aluminium <${user}>`,
     to: toEmail,
-    subject: 'UConnect — Account Verification Code',
-    text: `Your 2-step verification code is: ${code}\n\nThis code expires in 10 minutes.`,
+    subject,
+    text: `${isReset ? 'Your password reset code is' : 'Your 2-step verification code is'}: ${code}\n\nThis code expires in 10 minutes.`,
     html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;">
-      <h2 style="margin:0 0 12px;color:#0f172a;">Ultra Aluminium Pvt Ltd — Verification</h2>
-      <p style="color:#475569;font-size:14px;line-height:1.5;">Use the 6-digit code below to complete your two-step account verification:</p>
+      <h2 style="margin:0 0 12px;color:#0f172a;">${heading}</h2>
+      <p style="color:#475569;font-size:14px;line-height:1.5;">${lead}</p>
       <div style="margin:20px 0;padding:16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;text-align:center;font-family:monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#0f172a;">${code}</div>
       <p style="color:#64748b;font-size:12px;">This verification code expires in 10 minutes.</p>
     </div>`,
@@ -235,10 +250,17 @@ async function startServer() {
   const awsDb = new AwsDatabaseService(__dirname);
   await awsDb.init();
 
+  const hasSmtpConfigured = Boolean(
+    process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
+  );
   const awsAuthCfg: AwsAuthConfig = {
     db: awsDb,
     signingSecret: SIGNING_SECRET,
     salesAdminEmail: SALES_ADMIN_EMAIL,
+    superAdminResetKey: process.env.SUPER_ADMIN_RESET_KEY,
+    sendPasswordResetEmail: hasSmtpConfigured
+      ? (toEmail: string, code: string) => sendSmtpEmail(toEmail, code, 'password_reset')
+      : undefined,
   };
 
   let initialPortalStore = await awsDb.loadPortalStoreFromDb();

@@ -1,3 +1,5 @@
+import { apiUrl, parseApiJson } from './apiUrl.ts';
+
 export interface User {
   uid: string;
   email: string | null;
@@ -13,6 +15,8 @@ export interface AwsAuthStatus {
   databaseMode: 'aws-rds-postgresql' | 'local-preview-fallback';
   superAdminEmail: string;
   superAdminPasswordConfigured: boolean;
+  passwordResetEmailEnabled?: boolean;
+  superAdminResetKeyConfigured?: boolean;
 }
 
 // In-memory session state (never stored in localStorage/sessionStorage)
@@ -94,21 +98,9 @@ export async function getActiveBearerToken(): Promise<string | null> {
   }
 }
 
-async function readAuthJsonSafe<T>(res: Response): Promise<T & { error?: string }> {
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('application/json')) {
-    return {} as T & { error?: string };
-  }
-  try {
-    return (await res.json()) as T & { error?: string };
-  } catch {
-    return {} as T & { error?: string };
-  }
-}
-
 export async function fetchAwsAuthStatus(): Promise<AwsAuthStatus> {
-  const res = await fetch('/api/auth/status');
-  const data = await readAuthJsonSafe<AwsAuthStatus>(res);
+  const res = await fetch(apiUrl('/api/auth/status'));
+  const data = await parseApiJson<AwsAuthStatus>(res, '/api/auth/status');
   if (!res.ok || !('superAdminEmail' in data)) {
     throw new Error(data.error || 'AWS authentication backend (/api/auth/status) is unreachable.');
   }
@@ -116,16 +108,16 @@ export async function fetchAwsAuthStatus(): Promise<AwsAuthStatus> {
 }
 
 export async function signInWithAwsPassword(email: string, password: string): Promise<User> {
-  const res = await fetch('/api/auth/login', {
+  const res = await fetch(apiUrl('/api/auth/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
   });
-  const data = await readAuthJsonSafe<{
+  const data = await parseApiJson<{
     token?: string;
     expiresAt?: number;
     user?: { uid: string; email: string; displayName: string };
-  }>(res);
+  }>(res, '/api/auth/login');
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Invalid email or password.');
   }
@@ -137,16 +129,16 @@ export async function registerWithAwsPassword(params: {
   password: string;
   displayName?: string;
 }): Promise<User> {
-  const res = await fetch('/api/auth/register', {
+  const res = await fetch(apiUrl('/api/auth/register'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = await readAuthJsonSafe<{
+  const data = await parseApiJson<{
     token?: string;
     expiresAt?: number;
     user?: { uid: string; email: string; displayName: string };
-  }>(res);
+  }>(res, '/api/auth/register');
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Unable to create account.');
   }
@@ -158,18 +150,66 @@ export async function claimSuperAdminWithAwsPassword(params: {
   password: string;
   displayName?: string;
 }): Promise<User> {
-  const res = await fetch('/api/auth/claim-super-admin', {
+  const res = await fetch(apiUrl('/api/auth/claim-super-admin'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = await readAuthJsonSafe<{
+  const data = await parseApiJson<{
     token?: string;
     expiresAt?: number;
     user?: { uid: string; email: string; displayName: string };
-  }>(res);
+  }>(res, '/api/auth/claim-super-admin');
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Unable to set Super Admin password.');
+  }
+  return setAwsSession(data.token, Number(data.expiresAt || Date.now() + 12 * 3600_000), data.user);
+}
+
+export async function requestAwsPasswordReset(email: string): Promise<{
+  sent: boolean;
+  challengeToken: string;
+  expiresInSeconds: number;
+}> {
+  const res = await fetch(apiUrl('/api/auth/password-reset/request'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const data = await parseApiJson<{
+    sent?: boolean;
+    challengeToken?: string;
+    expiresInSeconds?: number;
+  }>(res, '/api/auth/password-reset/request');
+  if (!res.ok || !data.challengeToken) {
+    throw new Error(data.error || 'Unable to send password reset code.');
+  }
+  return {
+    sent: Boolean(data.sent),
+    challengeToken: data.challengeToken,
+    expiresInSeconds: Number(data.expiresInSeconds || 600),
+  };
+}
+
+export async function confirmAwsPasswordReset(params: {
+  email: string;
+  newPassword: string;
+  code?: string;
+  challengeToken?: string;
+  recoveryKey?: string;
+}): Promise<User> {
+  const res = await fetch(apiUrl('/api/auth/password-reset/confirm'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJson<{
+    token?: string;
+    expiresAt?: number;
+    user?: { uid: string; email: string; displayName: string };
+  }>(res, '/api/auth/password-reset/confirm');
+  if (!res.ok || !data.token || !data.user) {
+    throw new Error(data.error || 'Unable to reset password.');
   }
   return setAwsSession(data.token, Number(data.expiresAt || Date.now() + 12 * 3600_000), data.user);
 }

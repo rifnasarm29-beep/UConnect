@@ -1,8 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { apiUrl, parseApiJson } from '../lib/apiUrl';
 import {
   claimSuperAdminWithAwsPassword,
+  confirmAwsPasswordReset,
   fetchAwsAuthStatus,
   registerWithAwsPassword,
+  requestAwsPasswordReset,
   signInWithAwsPassword,
   signOut,
   type AwsAuthStatus,
@@ -90,10 +93,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AwsAuthStatus | null>(null);
-  const [staffAuthMode, setStaffAuthMode] = useState<'signin' | 'register' | 'claim'>('signin');
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [checkingBackend, setCheckingBackend] = useState(false);
+  const [staffAuthMode, setStaffAuthMode] = useState<'signin' | 'register' | 'claim' | 'reset'>('signin');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [registerName, setRegisterName] = useState('');
+  const [resetMethod, setResetMethod] = useState<'email_otp' | 'recovery_key'>('email_otp');
+  const [resetChallengeToken, setResetChallengeToken] = useState<string | null>(null);
+  const [resetOtpCode, setResetOtpCode] = useState('');
+  const [resetRecoveryKey, setResetRecoveryKey] = useState('');
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [sendingResetCode, setSendingResetCode] = useState(false);
 
   // Onboarding Profile State
   const [displayName, setDisplayName] = useState('');
@@ -116,22 +127,35 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const isSuperUserEmail =
     staffUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
 
-  useEffect(() => {
-    let active = true;
-    fetchAwsAuthStatus()
-      .then((status) => {
-        if (!active) return;
-        setAuthStatus(status);
-        if (!status.superAdminPasswordConfigured) {
-          setStaffAuthMode('claim');
-          setLoginEmail(status.superAdminEmail || SUPER_ADMIN_EMAIL);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+  const loadAuthStatus = useCallback(async () => {
+    setCheckingBackend(true);
+    setBackendError(null);
+    try {
+      const status = await fetchAwsAuthStatus();
+      setAuthStatus(status);
+      if (!status.superAdminPasswordConfigured) {
+        setStaffAuthMode('claim');
+        setLoginEmail(status.superAdminEmail || SUPER_ADMIN_EMAIL);
+      }
+      if (status.superAdminResetKeyConfigured && !status.passwordResetEmailEnabled) {
+        setResetMethod('recovery_key');
+      }
+    } catch (err) {
+      setAuthStatus(null);
+      setBackendError(
+        extractErrorMessage(
+          err,
+          'AWS Express backend (/api/*) is unreachable from this host.'
+        )
+      );
+    } finally {
+      setCheckingBackend(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
 
   useEffect(() => {
     const syncHashToken = () => {
@@ -161,29 +185,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   }, [staffUser, userProfile]);
 
-  const readJsonSafe = async (res: Response): Promise<Record<string, any>> => {
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      return {};
-    }
-    try {
-      return (await res.json()) as Record<string, any>;
-    } catch {
-      return {};
-    }
-  };
-
   const initTotpSetup = async (user: User) => {
     if (!user.email) return;
     setBusy2FA(true);
     setError(null);
     try {
-      const res = await fetch('/api/2fa/totp/setup', {
+      const res = await fetch(apiUrl('/api/2fa/totp/setup'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uid: user.uid, email: user.email }),
       });
-      const data = await readJsonSafe(res);
+      const data = await parseApiJson<{
+        qrDataUrl?: string;
+        secretBase32?: string;
+        setupToken?: string;
+      }>(res, '/api/2fa/totp/setup');
       if (!res.ok) throw new Error(data.error || 'Failed to generate authenticator QR code.');
       setTotpQrUrl(data.qrDataUrl || null);
       setTotpSecret(data.secretBase32 || null);
@@ -208,6 +224,26 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   }, [authLoading, profileLoading, staffUser, userProfile, method, totpSetupToken]);
 
+  const handleRequestResetCode = async () => {
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Enter your corporate email address first.');
+      return;
+    }
+    setSendingResetCode(true);
+    setError(null);
+    setResetNotice(null);
+    try {
+      const result = await requestAwsPasswordReset(cleanEmail);
+      setResetChallengeToken(result.challengeToken);
+      setResetNotice(`A 6-digit password reset code has been emailed to ${cleanEmail}.`);
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Unable to send password reset code.'));
+    } finally {
+      setSendingResetCode(false);
+    }
+  };
+
   const handleAwsPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSigningIn(true);
@@ -226,6 +262,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           password: loginPassword,
           displayName: registerName.trim(),
         });
+      } else if (staffAuthMode === 'reset') {
+        await confirmAwsPasswordReset({
+          email: cleanEmail,
+          newPassword: loginPassword,
+          ...(resetMethod === 'recovery_key'
+            ? { recoveryKey: resetRecoveryKey.trim() }
+            : {
+                code: resetOtpCode.replace(/\s+/g, ''),
+                challengeToken: resetChallengeToken || '',
+              }),
+        });
+        setResetOtpCode('');
+        setResetRecoveryKey('');
+        setResetChallengeToken(null);
+        setResetNotice(null);
       } else {
         await signInWithAwsPassword(cleanEmail, loginPassword);
       }
@@ -242,12 +293,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setBusy2FA(true);
     setError(null);
     try {
-      const res = await fetch('/api/2fa/email/send', {
+      const res = await fetch(apiUrl('/api/2fa/email/send'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uid: staffUser.uid, email: staffUser.email }),
       });
-      const data = await readJsonSafe(res);
+      const data = await parseApiJson<{
+        challengeToken?: string;
+        deliveryMode?: 'smtp' | 'sandbox_direct';
+        verificationCodePreview?: string;
+      }>(res, '/api/2fa/email/send');
       if (!res.ok) throw new Error(data.error || 'Failed to issue email verification code.');
       setEmailChallengeToken(data.challengeToken || null);
       setEmailDeliveryMode(data.deliveryMode || null);
@@ -283,7 +338,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       let proofToken = '';
       if (method === 'totp') {
         if (!totpSetupToken) throw new Error('Authenticator setup session expired. Regenerate QR code.');
-        const res = await fetch('/api/2fa/totp/verify', {
+        const res = await fetch(apiUrl('/api/2fa/totp/verify'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -293,14 +348,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             setupToken: totpSetupToken,
           }),
         });
-        const data = await readJsonSafe(res);
+        const data = await parseApiJson<{ proofToken?: string }>(res, '/api/2fa/totp/verify');
         if (!res.ok || !data.proofToken) {
           throw new Error(data.error || 'Authenticator code verification failed.');
         }
         proofToken = data.proofToken;
       } else {
         if (!emailChallengeToken) throw new Error('Request an email verification code first.');
-        const res = await fetch('/api/2fa/email/verify', {
+        const res = await fetch(apiUrl('/api/2fa/email/verify'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -310,7 +365,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             challengeToken: emailChallengeToken,
           }),
         });
-        const data = await readJsonSafe(res);
+        const data = await parseApiJson<{ proofToken?: string }>(res, '/api/2fa/email/verify');
         if (!res.ok || !data.proofToken) {
           throw new Error(data.error || 'Email verification code failed.');
         }
@@ -610,14 +665,37 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       ? 'First-Run Super Admin Setup'
                       : staffAuthMode === 'register'
                         ? 'Create Staff Account'
-                        : 'Sign in to continue'}
+                        : staffAuthMode === 'reset'
+                          ? 'Reset Staff Password'
+                          : 'Sign in to continue'}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                     {staffAuthMode === 'claim'
                       ? `Claim initial AWS password access for Super User (${SUPER_ADMIN_EMAIL}).`
-                      : 'Sign in with your corporate email & password stored in the AWS database.'}
+                      : staffAuthMode === 'reset'
+                        ? 'Reset your staff password using an emailed verification code or Super Admin recovery key.'
+                        : 'Sign in with your corporate email & password stored in the AWS database.'}
                   </p>
                 </div>
+
+                {backendError && (
+                  <div className="p-3.5 rounded-xl bg-amber-50/95 border border-amber-300 text-xs text-amber-900 space-y-2">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <ShieldAlert className="w-4 h-4 shrink-0 text-amber-700" />
+                      <span>Express API Backend Unreachable</span>
+                    </div>
+                    <p className="leading-relaxed">{backendError}</p>
+                    <button
+                      type="button"
+                      onClick={() => void loadAuthStatus()}
+                      disabled={checkingBackend}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100/60 disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingBackend ? 'animate-spin' : ''}`} />
+                      <span>{checkingBackend ? 'Checking...' : 'Retry Connection'}</span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap gap-1.5 text-xs font-semibold">
                   <button
@@ -665,11 +743,35 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       Super Admin Setup
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStaffAuthMode('reset');
+                      setError(null);
+                      setResetNotice(null);
+                      if (!loginEmail.trim()) {
+                        setLoginEmail(authStatus?.superAdminEmail || SUPER_ADMIN_EMAIL);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border transition-colors ${
+                      staffAuthMode === 'reset'
+                        ? 'bg-blue-50 border-blue-200 text-blue-800'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    Reset Password
+                  </button>
                 </div>
 
                 {error && (
                   <div className="p-3.5 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-700">
                     {error}
+                  </div>
+                )}
+
+                {resetNotice && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50/90 border border-emerald-200 text-xs text-emerald-800">
+                    {resetNotice}
                   </div>
                 )}
 
@@ -700,10 +802,128 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     />
                   </div>
 
+                  {staffAuthMode === 'reset' && (
+                    <div className="p-3.5 rounded-xl bg-slate-50/90 border border-slate-200 space-y-3">
+                      {authStatus &&
+                        !authStatus.passwordResetEmailEnabled &&
+                        !authStatus.superAdminResetKeyConfigured && (
+                          <p className="text-xs text-amber-800 leading-relaxed">
+                            Outbound SMTP (<code className="font-mono">SMTP_HOST</code>/<code className="font-mono">USER</code>/<code className="font-mono">PASS</code>) and <code className="font-mono">SUPER_ADMIN_RESET_KEY</code> are not configured on the backend server yet.
+                          </p>
+                        )}
+
+                      {authStatus?.superAdminResetKeyConfigured && (
+                        <div className="grid grid-cols-2 gap-1.5 text-xs font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetMethod('email_otp');
+                              setError(null);
+                            }}
+                            className={`py-1.5 px-2.5 rounded-lg border transition-colors ${
+                              resetMethod === 'email_otp'
+                                ? 'bg-white border-blue-300 text-blue-800 shadow-xs'
+                                : 'bg-transparent border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            Email Reset Code
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetMethod('recovery_key');
+                              setError(null);
+                            }}
+                            className={`py-1.5 px-2.5 rounded-lg border transition-colors ${
+                              resetMethod === 'recovery_key'
+                                ? 'bg-white border-blue-300 text-blue-800 shadow-xs'
+                                : 'bg-transparent border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            Super Admin Key
+                          </button>
+                        </div>
+                      )}
+
+                      {resetMethod === 'recovery_key' ? (
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Super Admin Recovery Key
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            value={resetRecoveryKey}
+                            onChange={(e) => setResetRecoveryKey(e.target.value)}
+                            placeholder="Enter SUPER_ADMIN_RESET_KEY"
+                            className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-slate-600">
+                              Request a 6-digit verification code via SMTP
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleRequestResetCode()}
+                              disabled={sendingResetCode}
+                              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {sendingResetCode
+                                ? 'Sending...'
+                                : resetChallengeToken
+                                  ? 'Resend Code'
+                                  : 'Send Code'}
+                            </button>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">
+                              6-Digit Email Reset Code
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              required
+                              value={resetOtpCode}
+                              onChange={(e) => setResetOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder="000000"
+                              className="w-full px-3.5 py-2 text-sm font-mono tracking-widest bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      {staffAuthMode === 'claim' ? 'New Super Admin Password (min 8 chars)' : 'Password'}
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        {staffAuthMode === 'claim'
+                          ? 'New Super Admin Password (min 8 chars)'
+                          : staffAuthMode === 'reset'
+                            ? 'New Password (min 8 chars for Super Admin)'
+                            : 'Password'}
+                      </label>
+                      {staffAuthMode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStaffAuthMode('reset');
+                            setError(null);
+                            setResetNotice(null);
+                            if (!loginEmail.trim()) {
+                              setLoginEmail(authStatus?.superAdminEmail || SUPER_ADMIN_EMAIL);
+                            }
+                          }}
+                          className="text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="password"
                       required
@@ -728,7 +948,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           ? 'Set Super Admin Password & Continue'
                           : staffAuthMode === 'register'
                             ? 'Create Account & Continue'
-                            : 'Sign In with Password'}
+                            : staffAuthMode === 'reset'
+                              ? 'Update Password & Sign In'
+                              : 'Sign In with Password'}
                     </span>
                   </button>
                 </form>

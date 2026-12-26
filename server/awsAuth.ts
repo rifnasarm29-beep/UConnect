@@ -14,6 +14,8 @@ export interface AwsAuthConfig {
   db: AwsDatabaseService;
   signingSecret: string;
   salesAdminEmail: string;
+  superAdminResetKey?: string;
+  sendPasswordResetEmail?: (toEmail: string, code: string) => Promise<boolean>;
 }
 
 function hashPasswordScrypt(password: string): string {
@@ -138,6 +140,56 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
     return true;
   }
 
+  function signResetChallenge(payload: {
+    typ: 'pwd_reset';
+    email: string;
+    codeHash: string;
+    exp: number;
+  }): string {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', cfg.signingSecret)
+      .update(`aws-pwd-reset:${encoded}`)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifyResetChallenge(token: string): {
+    email: string;
+    codeHash: string;
+    exp: number;
+  } | null {
+    if (!token) return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', cfg.signingSecret)
+      .update(`aws-pwd-reset:${encoded}`)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        typ?: string;
+        email?: string;
+        codeHash?: string;
+        exp?: number;
+      };
+      if (parsed.typ !== 'pwd_reset' || !parsed.email || !parsed.codeHash) return null;
+      if (typeof parsed.exp === 'number' && Date.now() > parsed.exp) return null;
+      return {
+        email: parsed.email,
+        codeHash: parsed.codeHash,
+        exp: Number(parsed.exp || 0),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   // Auth status: checks whether Super Admin first-run password has been claimed in AWS DB
   app.get('/api/auth/status', async (_req: Request, res: Response) => {
     try {
@@ -145,10 +197,18 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       const superAdminPasswordConfigured = Boolean(
         superUserRec?.passwordHash && superUserRec.passwordHash.startsWith('scrypt$')
       );
+      const smtpConfigured = Boolean(
+        process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
+      );
+      const superAdminResetKeyConfigured = Boolean(
+        (cfg.superAdminResetKey || '').trim().length >= 12
+      );
       res.json({
         databaseMode: cfg.db.getMode(),
         superAdminEmail: cfg.salesAdminEmail,
         superAdminPasswordConfigured,
+        passwordResetEmailEnabled: smtpConfigured,
+        superAdminResetKeyConfigured,
       });
     } catch {
       res.status(500).json({ error: 'Unable to check authentication status.' });
@@ -291,6 +351,160 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
     } catch (err) {
       console.error('Staff login error:', err);
       res.status(500).json({ error: 'Unable to sign in right now.' });
+    }
+  });
+
+  // Request a 6-digit password reset code via real outbound SMTP
+  app.post('/api/auth/password-reset/request', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res)) return;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Enter a valid corporate email address.' });
+      return;
+    }
+
+    if (!cfg.sendPasswordResetEmail) {
+      res.status(400).json({
+        error:
+          'Outbound SMTP email is not configured on the server. Configure SMTP_* environment variables or use SUPER_ADMIN_RESET_KEY for Super Admin recovery.',
+      });
+      return;
+    }
+
+    try {
+      const record = await cfg.db.getUserPasswordRecordByEmail(email);
+      const isSuperAdminEmail = email === cfg.salesAdminEmail.toLowerCase();
+      if (!record && !isSuperAdminEmail) {
+        res.status(404).json({ error: 'No staff account found for this email address.' });
+        return;
+      }
+
+      const code = String(crypto.randomInt(100_000, 1_000_000));
+      const codeHash = crypto
+        .createHmac('sha256', cfg.signingSecret)
+        .update(`${email}:${code}`)
+        .digest('hex');
+
+      const sent = await cfg.sendPasswordResetEmail(email, code);
+      if (!sent) {
+        res.status(400).json({
+          error:
+            'Outbound SMTP email is not configured on the server. Configure SMTP_* environment variables or use SUPER_ADMIN_RESET_KEY for Super Admin recovery.',
+        });
+        return;
+      }
+
+      const challengeToken = signResetChallenge({
+        typ: 'pwd_reset',
+        email,
+        codeHash,
+        exp: Date.now() + 10 * 60 * 1000,
+      });
+
+      res.json({
+        sent: true,
+        challengeToken,
+        expiresInSeconds: 600,
+      });
+    } catch (err) {
+      console.error('Password reset request error:', err);
+      res.status(500).json({ error: 'Unable to send password reset code right now.' });
+    }
+  });
+
+  // Confirm password reset using SMTP 6-digit OTP or Super Admin recovery key
+  app.post('/api/auth/password-reset/confirm', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res)) return;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\s+/g, '') : '';
+    const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+    const recoveryKey = typeof req.body?.recoveryKey === 'string' ? req.body.recoveryKey.trim() : '';
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+
+    const isSuperAdminEmail = email === cfg.salesAdminEmail.toLowerCase();
+    const minLen = isSuperAdminEmail ? 8 : 6;
+    if (newPassword.length < minLen || newPassword.length > 128) {
+      res.status(400).json({ error: `New password must be between ${minLen} and 128 characters.` });
+      return;
+    }
+
+    let verifiedMethod: 'email_otp' | 'recovery_key' | null = null;
+
+    if (recoveryKey) {
+      const configuredKey = (cfg.superAdminResetKey || '').trim();
+      if (!isSuperAdminEmail || configuredKey.length < 12) {
+        res.status(403).json({
+          error: 'Recovery key reset is not enabled for this account or server.',
+        });
+        return;
+      }
+      const providedBuf = Buffer.from(recoveryKey, 'utf8');
+      const expectedBuf = Buffer.from(configuredKey, 'utf8');
+      if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        res.status(401).json({ error: 'Invalid Super Admin recovery key.' });
+        return;
+      }
+      verifiedMethod = 'recovery_key';
+    } else if (/^\d{6}$/.test(code) && challengeToken) {
+      const challenge = verifyResetChallenge(challengeToken);
+      if (!challenge || challenge.email !== email) {
+        res.status(401).json({ error: 'Reset verification session expired or mismatched. Request a new code.' });
+        return;
+      }
+      const attemptHash = crypto
+        .createHmac('sha256', cfg.signingSecret)
+        .update(`${email}:${code}`)
+        .digest('hex');
+      const a = Buffer.from(attemptHash, 'utf8');
+      const b = Buffer.from(challenge.codeHash, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(400).json({ error: 'Incorrect 6-digit password reset code.' });
+        return;
+      }
+      verifiedMethod = 'email_otp';
+    }
+
+    if (!verifiedMethod) {
+      res.status(400).json({
+        error: 'Provide a valid 6-digit email reset code or Super Admin recovery key.',
+      });
+      return;
+    }
+
+    try {
+      const existing = await cfg.db.getUserPasswordRecordByEmail(email);
+      if (!existing && !isSuperAdminEmail) {
+        res.status(404).json({ error: 'No staff account found for this email address.' });
+        return;
+      }
+
+      const uid = existing?.id || makeUidFromEmail(email);
+      const displayName = String(
+        existing?.data?.displayName || (isSuperAdminEmail ? 'Super User' : email.split('@')[0])
+      );
+      const pwdHash = hashPasswordScrypt(newPassword);
+      await cfg.db.setUserPasswordHash(uid, email, pwdHash, displayName);
+
+      const exp = Date.now() + 12 * 60 * 60 * 1000;
+      const token = signStaffToken({ typ: 'aws_staff_session', uid, email, displayName, exp }, cfg.signingSecret);
+      res.json({
+        token,
+        expiresAt: exp,
+        user: {
+          uid,
+          email,
+          displayName,
+          emailVerified: true,
+        },
+      });
+    } catch (err) {
+      console.error('Password reset confirm error:', err);
+      res.status(500).json({ error: 'Unable to reset password right now.' });
     }
   });
 

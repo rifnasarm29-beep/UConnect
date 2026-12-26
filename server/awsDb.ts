@@ -804,7 +804,14 @@ export class AwsDatabaseService {
         id: string;
         data: Record<string, unknown>;
         password_hash: string;
-      }>('SELECT id, data, password_hash FROM users WHERE LOWER(email) = $1 LIMIT 1', [cleanEmail]);
+      }>(
+        `SELECT id, data, password_hash
+         FROM users
+         WHERE LOWER(email) = $1
+         ORDER BY (COALESCE(password_hash, '') LIKE 'scrypt$%') DESC, updated_at DESC
+         LIMIT 1`,
+        [cleanEmail]
+      );
       if (!res.rows[0]) return null;
       return {
         id: res.rows[0].id,
@@ -813,16 +820,20 @@ export class AwsDatabaseService {
       };
     }
     const usersTable = this.localData.tables.users || {};
+    let fallbackMatch: { id: string; data: Record<string, unknown>; passwordHash: string } | null = null;
     for (const [id, data] of Object.entries(usersTable)) {
       if (String(data.email || '').trim().toLowerCase() === cleanEmail) {
-        return {
-          id,
-          data: { ...data },
-          passwordHash: String(data.passwordHash || ''),
-        };
+        const pwdHash = String(data.passwordHash || '');
+        const candidate = { id, data: { ...data }, passwordHash: pwdHash };
+        if (pwdHash.startsWith('scrypt$')) {
+          return candidate;
+        }
+        if (!fallbackMatch) {
+          fallbackMatch = candidate;
+        }
       }
     }
-    return null;
+    return fallbackMatch;
   }
 
   async setUserPasswordHash(uid: string, email: string, passwordHash: string, displayName?: string): Promise<void> {
@@ -966,8 +977,18 @@ export class AwsDatabaseService {
         stagedTables[bucketKey][target.docId] = { ...existing, ...nextPayload };
       } else {
         const nextPayload = applyIncrements(op.merge ? existing : null, resolvedData);
-        stagedTables[bucketKey][target.docId] =
+        const mergedRecord =
           op.merge && existing ? { ...existing, ...nextPayload } : nextPayload;
+        if (
+          target.table === 'users' &&
+          existing &&
+          typeof existing.passwordHash === 'string' &&
+          existing.passwordHash &&
+          !mergedRecord.passwordHash
+        ) {
+          mergedRecord.passwordHash = existing.passwordHash;
+        }
+        stagedTables[bucketKey][target.docId] = mergedRecord;
       }
     }
     this.localData.tables = stagedTables;
