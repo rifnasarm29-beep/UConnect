@@ -40,11 +40,14 @@ export async function parseApiJson<T>(
 ): Promise<T & { error?: string }> {
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('application/json')) {
+    const isAmplifyManagedBackend = RAW_API_BASE_URL.includes('.backend.amplify.app');
     const targetHint = RAW_API_BASE_URL
       ? `configured backend (${RAW_API_BASE_URL})`
       : 'current origin (/api/*)';
     throw new ApiBackendUnreachableError(
-      `Express API backend is unreachable at ${targetHint} — ${endpointLabel} returned HTTP ${res.status} (${contentType || 'no content-type'}) instead of JSON. If hosted on AWS Amplify static hosting, deploy the Express server (node server.ts via AWS App Runner / apprunner.yaml) and set VITE_API_BASE_URL + ALLOWED_ORIGINS.`
+      isAmplifyManagedBackend
+        ? `VITE_API_BASE_URL points to Amplify Gen 3's managed BaaS (${RAW_API_BASE_URL}), which requires Amplify API keys and does not host Express server.ts routes (${endpointLabel}). Deploy server.ts via AWS App Runner (apprunner.yaml) and set VITE_API_BASE_URL to your App Runner HTTPS URL + ALLOWED_ORIGINS.`
+        : `Express API backend is unreachable at ${targetHint} — ${endpointLabel} returned HTTP ${res.status} (${contentType || 'no content-type'}) instead of JSON. On AWS Amplify Gen 3, uconnect.amplify.app serves static files only: deploy server.ts via AWS App Runner (apprunner.yaml) and set VITE_API_BASE_URL + ALLOWED_ORIGINS.`
     );
   }
   try {
