@@ -22,5 +22,26 @@ run:
       value: "767274018938"
     - name: AWS_REGION
       value: "ap-south-1"
+    - name: RDS_CLUSTER_ARN
+      value: "arn:aws:rds:ap-south-1:767274018938:cluster:database-1"
+    - name: RDS_CLUSTER_ID
+      value: "database-1"
+    - name: STRICT_RDS_REQUIRED
+      value: "true"
+    - name: PGPORT
+      value: "5432"
+    - name: PGSSLMODE
+      value: "require"
+    - name: PGSSL_REJECT_UNAUTHORIZED
+      value: "false"
+    - name: DB_STARTUP_MAX_RETRIES
+      value: "4"
+    - name: DB_STARTUP_RETRY_DELAY_MS
+      value: "1500"
     - name: ALLOWED_ORIGINS
       value: "https://uconnect.amplify.app"
+  # Inject private secrets via AWS App Runner Console (Environment variables / Secrets Manager):
+  #   - DATABASE_URL (postgresql://<user>:<url-encoded-password>@<writer-endpoint>:5432/<dbname>?sslmode=require)
+  #   - OTP_SIGNING_SECRET (random 32+ char string)
+  # Configure App Runner VPC Connector in the same VPC as database-1 and allow inbound TCP 5432 on the cluster Security Group.
+

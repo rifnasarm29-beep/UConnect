@@ -45,7 +45,7 @@ const STAGE_LABELS: Record<CustomerOrderStatus, string> = {
 const VALID_CUSTOMER_ORDER_STATUSES = new Set<string>(Object.keys(STAGE_LABELS));
 
 const MSG_CUSTOMER_NOT_REGISTERED =
-  'Your customer account is not registered with Ultra Aluminium. Please contact the company to get registered and become an authorized Ultra Aluminium Dealer.';
+  'Contact the company and get registered to become an Ultra Aluminium Dealer.';
 const MSG_EMAIL_MISMATCH =
   'The email address does not match our registered customer information. Please contact Ultra Aluminium for assistance.';
 const MSG_SELF_REG_DISABLED =

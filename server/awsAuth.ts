@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import type { AwsDatabaseService } from './awsDb.ts';
+import { isDatabaseConnectionError, type AwsDatabaseService } from './awsDb.ts';
 
 export interface StaffAuthIdentity {
   uid: string;
@@ -210,7 +210,14 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         passwordResetEmailEnabled: smtpConfigured,
         superAdminResetKeyConfigured,
       });
-    } catch {
+    } catch (err) {
+      if (isDatabaseConnectionError(err)) {
+        res.status(503).json({
+          error:
+            'Database temporarily unavailable. Check Aurora cluster database-1 status and App Runner VPC connectivity.',
+        });
+        return;
+      }
       res.status(500).json({ error: 'Unable to check authentication status.' });
     }
   });

@@ -17,6 +17,9 @@ ENV NODE_ENV=production \
     SERVE_STATIC=true \
     AWS_ACCOUNT_ID=767274018938 \
     AWS_REGION=ap-south-1 \
+    RDS_CLUSTER_ARN=arn:aws:rds:ap-south-1:767274018938:cluster:database-1 \
+    RDS_CLUSTER_ID=database-1 \
+    PGSSLMODE=require \
     PORTAL_DATA_DIR=/data/portal
 
 COPY package.json ./

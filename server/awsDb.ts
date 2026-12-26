@@ -105,6 +105,70 @@ function validatePostgresConnectionString(raw: string): { ok: true; url: string 
   }
 }
 
+const REQUIRED_TABLES = [
+  'users',
+  'item_master',
+  'item_import_history',
+  'item_code_conversions',
+  'item_conversion_import_history',
+  'customer_master',
+  'customer_import_history',
+  'series_counters',
+  'orders',
+  'order_items',
+  'stock_balances',
+  'stock_items',
+  'stock_movements',
+  'stock_upload_history',
+  'audit_logs',
+  'health_checks',
+  'portal_store',
+] as const;
+
+export const DEFAULT_AURORA_CLUSTER_ARN = 'arn:aws:rds:ap-south-1:767274018938:cluster:database-1';
+
+export interface RdsClusterMetadata {
+  clusterArn: string;
+  clusterIdentifier: string;
+  awsRegion: string;
+  awsAccountId: string;
+}
+
+export interface DbHealthStatus {
+  status: 'ok' | 'degraded';
+  connected: boolean;
+  database: 'aws-rds-postgresql' | 'local-preview-fallback';
+  engine: 'aurora-postgresql' | 'local-preview';
+  clusterIdentifier: string;
+  awsRegion: string;
+  awsAccountId: string;
+  latencyMs: number;
+  tableCount: number;
+  schemaReady: boolean;
+  sslEnabled: boolean;
+  serverVersion?: string;
+  error?: string;
+}
+
+export function parseRdsClusterArn(rawArn?: string): RdsClusterMetadata {
+  const candidate = (rawArn || process.env.RDS_CLUSTER_ARN || DEFAULT_AURORA_CLUSTER_ARN).trim();
+  const match = candidate.match(/^arn:aws[a-z-]*:rds:([^:]+):(\d{12}):cluster:(.+)$/i);
+  if (match) {
+    return {
+      clusterArn: candidate,
+      awsRegion: (process.env.AWS_REGION || match[1]).trim(),
+      awsAccountId: (process.env.AWS_ACCOUNT_ID || match[2]).trim(),
+      clusterIdentifier: (process.env.RDS_CLUSTER_ID || match[3]).trim(),
+    };
+  }
+  return {
+    clusterArn: candidate,
+    awsRegion: (process.env.AWS_REGION || 'ap-south-1').trim(),
+    awsAccountId: (process.env.AWS_ACCOUNT_ID || '767274018938').trim(),
+    clusterIdentifier: (process.env.RDS_CLUSTER_ID || 'database-1').trim(),
+  };
+}
+
 function isPreviewContainerRuntime(): boolean {
   return Boolean(
     process.env.CONTROL_PLANE_PORT ||
@@ -113,10 +177,113 @@ function isPreviewContainerRuntime(): boolean {
   );
 }
 
+export function isStrictRdsRequired(): boolean {
+  const raw = (process.env.STRICT_RDS_REQUIRED || '').trim().toLowerCase();
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return process.env.NODE_ENV === 'production' && !isPreviewContainerRuntime();
+}
+
 export function isPostgresConfigured(): boolean {
   const dbUrl = (process.env.DATABASE_URL || '').trim();
   const pgHost = (process.env.PGHOST || '').trim();
   return Boolean((dbUrl && !isPlaceholderValue(dbUrl)) || (pgHost && !isPlaceholderValue(pgHost)));
+}
+
+function buildSslConfig(): { ssl: false | { rejectUnauthorized: boolean; ca?: string }; sslEnabled: boolean } {
+  const mode = (process.env.PGSSLMODE || 'require').trim().toLowerCase();
+  if (mode === 'disable') {
+    return { ssl: false, sslEnabled: false };
+  }
+  const caPath = (process.env.PGSSL_CA_PATH || '').trim();
+  let ca: string | undefined;
+  if (caPath) {
+    const resolvedCa = path.resolve(caPath);
+    if (!fs.existsSync(resolvedCa)) {
+      throw new Error(`Configured PGSSL_CA_PATH file was not found (${path.basename(resolvedCa)}).`);
+    }
+    ca = fs.readFileSync(resolvedCa, 'utf8');
+  }
+  const rejectUnauthorized =
+    mode === 'verify-ca' ||
+    mode === 'verify-full' ||
+    process.env.PGSSL_REJECT_UNAUTHORIZED === 'true' ||
+    Boolean(ca);
+  return {
+    ssl: ca ? { rejectUnauthorized, ca } : { rejectUnauthorized },
+    sslEnabled: true,
+  };
+}
+
+export function isDatabaseConnectionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '').toUpperCase();
+  const msg = String((err as { message?: unknown }).message || '').toLowerCase();
+  const connCodes = new Set([
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ECONNRESET',
+    'EHOSTUNREACH',
+    '57P01',
+    '57P02',
+    '57P03',
+    '08000',
+    '08001',
+    '08003',
+    '08004',
+    '08006',
+  ]);
+  if (connCodes.has(code)) return true;
+  return (
+    msg.includes('connection terminated') ||
+    msg.includes('connection timeout') ||
+    msg.includes('timeout exceeded') ||
+    msg.includes('aurora') ||
+    msg.includes('database temporarily unavailable')
+  );
+}
+
+export function classifyPostgresError(err: unknown, cluster: RdsClusterMetadata): string {
+  const code = String((err as { code?: unknown } | undefined)?.code || '').toUpperCase();
+  const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown database error');
+  const lower = rawMessage.toLowerCase();
+
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return `Could not resolve Aurora writer endpoint host for cluster "${cluster.clusterIdentifier}" (${cluster.awsRegion}). Verify DATABASE_URL/PGHOST uses the cluster writer endpoint and App Runner VPC DNS resolution is enabled.`;
+  }
+  if (code === 'ETIMEDOUT' || code === 'EHOSTUNREACH' || lower.includes('timeout')) {
+    return `Timed out reaching Aurora cluster "${cluster.clusterIdentifier}" on port 5432. Check that App Runner has a VPC Connector in the same VPC as the cluster and the database Security Group allows inbound TCP 5432 from the VPC Connector Security Group.`;
+  }
+  if (code === 'ECONNREFUSED') {
+    return `Connection refused by Aurora cluster "${cluster.clusterIdentifier}" on port 5432. Confirm the cluster status is Available, port 5432 is open, and the writer endpoint is correct.`;
+  }
+  if (code === '28P01') {
+    return `Authentication failed for Aurora cluster "${cluster.clusterIdentifier}". Verify the database username and password in DATABASE_URL (URL-encode special characters like @, #, /, or %).`;
+  }
+  if (code === '28000') {
+    return `Database access policy rejected the connection to "${cluster.clusterIdentifier}". Check pg_hba/RDS SSL settings (PGSSLMODE=require) and user login privileges.`;
+  }
+  if (code === '3D000') {
+    return `Target database name does not exist on Aurora cluster "${cluster.clusterIdentifier}". Check the database name in DATABASE_URL or PGDATABASE (often "postgres" on a new cluster).`;
+  }
+  if (code === '57P03' || lower.includes('resuming')) {
+    return `Aurora cluster "${cluster.clusterIdentifier}" is currently starting or resuming from pause. Retry in a few seconds.`;
+  }
+  if (
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    lower.includes('certificate') ||
+    lower.includes('ssl')
+  ) {
+    return `TLS/SSL verification failed connecting to Aurora cluster "${cluster.clusterIdentifier}". Mount the AWS RDS global CA bundle via PGSSL_CA_PATH or set PGSSLMODE=require with PGSSL_REJECT_UNAUTHORIZED=false for managed testing.`;
+  }
+  if (rawMessage.includes('DATABASE_URL is')) {
+    return rawMessage;
+  }
+  return `Unable to connect to Aurora cluster "${cluster.clusterIdentifier}" (${code || 'DB_ERROR'}). Check App Runner VPC Connector, Security Group rules (TCP 5432), and server secret DATABASE_URL.`;
 }
 
 export function resolveCollectionTarget(collectionPath: string): ParsedCollectionTarget {
@@ -320,9 +487,16 @@ export class AwsDatabaseService {
   private initialized = false;
   private portalSaveChain: Promise<void> = Promise.resolve();
   private baseDir: string;
+  private clusterMeta: RdsClusterMetadata;
+  private sslEnabled = false;
+  private schemaReady = false;
+  private tableCount = 0;
+  private serverVersion: string | undefined;
+  private lastHealthCache: { at: number; value: DbHealthStatus } | null = null;
 
   constructor(baseDir: string) {
     this.baseDir = baseDir;
+    this.clusterMeta = parseRdsClusterArn();
     const configuredDataDir = (process.env.AWS_LOCAL_DATA_DIR || '').trim();
     const dir = configuredDataDir
       ? path.resolve(configuredDataDir)
@@ -334,93 +508,229 @@ export class AwsDatabaseService {
     return this.mode;
   }
 
+  getClusterMetadata(): RdsClusterMetadata {
+    return this.clusterMeta;
+  }
+
+  private resolveSchemaSql(): string {
+    const candidateSchemaPaths = [
+      path.resolve(this.baseDir, 'server', 'awsSchema.sql'),
+      path.resolve(path.dirname(this.localStorePath), '..', 'server', 'awsSchema.sql'),
+      path.resolve(process.cwd(), 'server', 'awsSchema.sql'),
+    ];
+    for (const candidatePath of candidateSchemaPaths) {
+      if (fs.existsSync(candidatePath)) {
+        return fs.readFileSync(candidatePath, 'utf8');
+      }
+    }
+    throw new Error('Missing server/awsSchema.sql for Amazon Aurora PostgreSQL initialization.');
+  }
+
+  private async verifySchemaTables(client: PoolClient): Promise<{ tableCount: number; missing: string[] }> {
+    const res = await client.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
+      [REQUIRED_TABLES]
+    );
+    const present = new Set(res.rows.map((r) => r.table_name));
+    const missing = REQUIRED_TABLES.filter((t) => !present.has(t));
+    return { tableCount: present.size, missing };
+  }
+
   async init(): Promise<void> {
     if (this.initialized) return;
+    const strictRequired = isStrictRdsRequired();
+
     if (isPostgresConfigured()) {
       const connectionString = (process.env.DATABASE_URL || '').trim();
       const pgHost = (process.env.PGHOST || '').trim();
-      const sslDisabled = (process.env.PGSSLMODE || '').trim().toLowerCase() === 'disable';
-      const rejectUnauthorized = process.env.PGSSL_REJECT_UNAUTHORIZED === 'true';
-      const canFallback = isPreviewContainerRuntime() && process.env.STRICT_RDS_REQUIRED !== 'true';
+      const maxAttempts = Math.min(8, Math.max(1, Number(process.env.DB_STARTUP_MAX_RETRIES || 4)));
+      const baseDelayMs = Math.min(10_000, Math.max(250, Number(process.env.DB_STARTUP_RETRY_DELAY_MS || 1500)));
 
-      let candidatePool: Pool | null = null;
-      try {
-        if (connectionString) {
-          const check = validatePostgresConnectionString(connectionString);
-          if (!check.ok) {
-            throw new Error(check.reason);
-          }
-          candidatePool = new PgPool({
-            connectionString: check.url,
-            max: Number(process.env.PGPOOL_MAX || 15),
-            idleTimeoutMillis: 30_000,
-            connectionTimeoutMillis: 6_000,
-            ssl: sslDisabled ? false : { rejectUnauthorized },
-          });
-        } else {
-          const portNum = Number(process.env.PGPORT || 5432);
-          candidatePool = new PgPool({
-            host: pgHost,
-            port: Number.isFinite(portNum) && portNum > 0 ? portNum : 5432,
-            database: process.env.PGDATABASE || 'uconnect',
-            user: process.env.PGUSER,
-            password: process.env.PGPASSWORD,
-            max: Number(process.env.PGPOOL_MAX || 15),
-            idleTimeoutMillis: 30_000,
-            connectionTimeoutMillis: 6_000,
-            ssl: sslDisabled ? false : { rejectUnauthorized },
-          });
-        }
-
-        const candidateSchemaPaths = [
-          path.resolve(this.baseDir, 'server', 'awsSchema.sql'),
-          path.resolve(path.dirname(this.localStorePath), '..', 'server', 'awsSchema.sql'),
-          path.resolve(process.cwd(), 'server', 'awsSchema.sql'),
-        ];
-        let schemaSql = '';
-        for (const candidatePath of candidateSchemaPaths) {
-          if (fs.existsSync(candidatePath)) {
-            schemaSql = fs.readFileSync(candidatePath, 'utf8');
-            break;
-          }
-        }
-        if (!schemaSql) {
-          throw new Error('Missing server/awsSchema.sql for Amazon RDS PostgreSQL initialization.');
-        }
-
-        const client = await candidatePool.connect();
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        let candidatePool: Pool | null = null;
         try {
-          await client.query(schemaSql);
-        } finally {
-          client.release();
+          const { ssl, sslEnabled } = buildSslConfig();
+          const poolMax = Math.min(50, Math.max(2, Number(process.env.PGPOOL_MAX || 15)));
+          const connectTimeoutMs = Math.min(30_000, Math.max(2_000, Number(process.env.PGCONNECT_TIMEOUT_MS || 8_000)));
+
+          if (connectionString) {
+            const check = validatePostgresConnectionString(connectionString);
+            if (!check.ok) {
+              throw new Error(check.reason);
+            }
+            candidatePool = new PgPool({
+              connectionString: check.url,
+              max: poolMax,
+              idleTimeoutMillis: 30_000,
+              connectionTimeoutMillis: connectTimeoutMs,
+              ssl,
+            });
+          } else {
+            const portNum = Number(process.env.PGPORT || 5432);
+            candidatePool = new PgPool({
+              host: pgHost,
+              port: Number.isFinite(portNum) && portNum > 0 ? portNum : 5432,
+              database: process.env.PGDATABASE || 'uconnect',
+              user: process.env.PGUSER,
+              password: process.env.PGPASSWORD,
+              max: poolMax,
+              idleTimeoutMillis: 30_000,
+              connectionTimeoutMillis: connectTimeoutMs,
+              ssl,
+            });
+          }
+
+          const schemaSql = this.resolveSchemaSql();
+          const client = await candidatePool.connect();
+          try {
+            const verRes = await client.query<{ server_version: string }>('SHOW server_version');
+            const versionStr = String(verRes.rows[0]?.server_version || '').trim();
+            await client.query(schemaSql);
+            const { tableCount, missing } = await this.verifySchemaTables(client);
+            if (missing.length > 0) {
+              throw new Error(`Schema verification incomplete — missing tables: ${missing.join(', ')}`);
+            }
+            this.serverVersion = versionStr || undefined;
+            this.tableCount = tableCount;
+            this.schemaReady = true;
+          } finally {
+            client.release();
+          }
+
+          this.pool = candidatePool;
+          this.sslEnabled = sslEnabled;
+          this.mode = 'aws-rds-postgresql';
+          this.initialized = true;
+          this.lastHealthCache = null;
+          console.log(
+            `[AWS DB] Connected to Aurora PostgreSQL cluster="${this.clusterMeta.clusterIdentifier}" region="${this.clusterMeta.awsRegion}" ssl=${sslEnabled ? 'on' : 'off'} tables=${this.tableCount}/${REQUIRED_TABLES.length}${this.serverVersion ? ` pg=${this.serverVersion}` : ''}.`
+          );
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (candidatePool) {
+            await candidatePool.end().catch(() => undefined);
+          }
+          const isConfigError =
+            err instanceof Error &&
+            (err.message.includes('DATABASE_URL is') ||
+              err.message.includes('PGSSL_CA_PATH') ||
+              err.message.includes('Missing server/awsSchema.sql'));
+          const code = String((err as { code?: unknown } | undefined)?.code || '').toUpperCase();
+          const nonRetryableCode = code === '28P01' || code === '3D000';
+          if (attempt < maxAttempts && !isConfigError && !nonRetryableCode) {
+            const delay = Math.round(baseDelayMs * Math.pow(1.6, attempt - 1));
+            console.warn(
+              `[AWS DB] Startup connection attempt ${attempt}/${maxAttempts} to cluster="${this.clusterMeta.clusterIdentifier}" failed (${code || 'RETRYABLE'}). Retrying in ${delay}ms...`
+            );
+            await new Promise((r) => setTimeout(r, delay));
+            continue;
+          }
+          break;
         }
-        this.pool = candidatePool;
-        this.mode = 'aws-rds-postgresql';
-        this.initialized = true;
-        console.log('[AWS DB] Connected to Amazon RDS PostgreSQL.');
-        return;
-      } catch (err) {
-        if (candidatePool) {
-          await candidatePool.end().catch(() => undefined);
-        }
-        this.pool = null;
-        if (!canFallback) {
-          throw err instanceof Error ? err : new Error(String(err));
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(
-          `[AWS DB] PostgreSQL unavailable in preview environment (${message}). Falling back to local AWS-compatible storage.`
-        );
       }
+
+      const diagnosis = classifyPostgresError(lastErr, this.clusterMeta);
+      this.pool = null;
+      this.schemaReady = false;
+      if (strictRequired) {
+        throw new Error(diagnosis);
+      }
+      console.warn(`[AWS DB] ${diagnosis} Falling back to local preview storage.`);
+    } else if (strictRequired) {
+      throw new Error(
+        `Aurora PostgreSQL credentials are not configured for cluster "${this.clusterMeta.clusterIdentifier}" (${this.clusterMeta.awsRegion}). Set DATABASE_URL (or PGHOST/PGPORT/PGDATABASE/PGUSER/PGPASSWORD) as a server-side secret environment variable in AWS App Runner before starting in production.`
+      );
     }
 
     // Local preview persistence when DATABASE_URL is not configured or unreachable in preview
     this.loadLocalStore();
     this.mode = 'local-preview-fallback';
+    this.schemaReady = true;
+    this.tableCount = REQUIRED_TABLES.length;
+    this.sslEnabled = false;
     this.initialized = true;
     console.log(
       `[AWS DB] DATABASE_URL not set — running local AWS-compatible preview storage at ${this.localStorePath}.`
     );
+  }
+
+  async checkHealth(forceFresh = false): Promise<DbHealthStatus> {
+    if (!forceFresh && this.lastHealthCache && Date.now() - this.lastHealthCache.at < 5_000) {
+      return this.lastHealthCache.value;
+    }
+
+    const baseMeta = {
+      clusterIdentifier: this.clusterMeta.clusterIdentifier,
+      awsRegion: this.clusterMeta.awsRegion,
+      awsAccountId: this.clusterMeta.awsAccountId,
+      sslEnabled: this.sslEnabled,
+      tableCount: this.tableCount,
+      schemaReady: this.schemaReady,
+      ...(this.serverVersion ? { serverVersion: this.serverVersion } : {}),
+    };
+
+    if (this.mode === 'aws-rds-postgresql') {
+      if (!this.pool) {
+        const value: DbHealthStatus = {
+          status: 'degraded',
+          connected: false,
+          database: 'aws-rds-postgresql',
+          engine: 'aurora-postgresql',
+          latencyMs: 0,
+          error: `Aurora cluster "${this.clusterMeta.clusterIdentifier}" connection pool is unavailable.`,
+          ...baseMeta,
+        };
+        this.lastHealthCache = { at: Date.now(), value };
+        return value;
+      }
+
+      const start = Date.now();
+      try {
+        await this.pool.query('SELECT 1');
+        const value: DbHealthStatus = {
+          status: 'ok',
+          connected: true,
+          database: 'aws-rds-postgresql',
+          engine: 'aurora-postgresql',
+          latencyMs: Date.now() - start,
+          ...baseMeta,
+        };
+        this.lastHealthCache = { at: Date.now(), value };
+        return value;
+      } catch (err) {
+        const value: DbHealthStatus = {
+          status: 'degraded',
+          connected: false,
+          database: 'aws-rds-postgresql',
+          engine: 'aurora-postgresql',
+          latencyMs: Date.now() - start,
+          error: classifyPostgresError(err, this.clusterMeta),
+          ...baseMeta,
+        };
+        this.lastHealthCache = { at: Date.now(), value };
+        return value;
+      }
+    }
+
+    const value: DbHealthStatus = {
+      status: 'ok',
+      connected: true,
+      database: 'local-preview-fallback',
+      engine: 'local-preview',
+      latencyMs: 0,
+      ...baseMeta,
+    };
+    this.lastHealthCache = { at: Date.now(), value };
+    return value;
+  }
+
+  async close(): Promise<void> {
+    if (this.pool) {
+      await this.pool.end().catch(() => undefined);
+      this.pool = null;
+    }
   }
 
   private switchToTmpStorePathIfNeeded(err: unknown): boolean {

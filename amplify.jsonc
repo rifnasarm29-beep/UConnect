@@ -1,0 +1,27 @@
+{
+  // AWS Amplify Gen 3 configuration for Ultra Aluminium CRM (UConnect)
+  // Uses managed serverless PostgreSQL 17, SQL migrations in ./migrations,
+  // PostgREST-compatible Data API (/rest/<table> and /rest/rpc/<fn>),
+  // and managed Better Auth (email/password + email OTP).
+  "name": "uconnect",
+  "spa_fallback": "/index.html",
+  "deploy": {
+    "install": "npm install --no-audit --no-fund",
+    "build": "npm run build",
+    "output_directory": "dist"
+  },
+  "backend": {
+    "auth": {
+      "appName": "Ultra Aluminium CRM",
+      "emailAndPassword": {
+        "enabled": true,
+        "minPasswordLength": 8
+      },
+      "plugins": {
+        "emailOtp": {
+          "enabled": true
+        }
+      }
+    }
+  }
+}

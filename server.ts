@@ -335,13 +335,24 @@ async function startServer() {
   });
 
   // Health Check for AWS ALB / App Runner / ECS and Cloud Run readiness probes
-  const healthHandler = (_req: Request, res: Response) => {
-    res.json({
-      status: 'ok',
+  const healthHandler = async (_req: Request, res: Response) => {
+    const dbHealth = await awsDb.checkHealth();
+    const httpStatus = dbHealth.connected ? 200 : 503;
+    res.status(httpStatus).json({
+      status: dbHealth.status,
       service: 'uconnect',
-      database: awsDb.getMode(),
-      awsAccountId: process.env.AWS_ACCOUNT_ID || '767274018938',
-      awsRegion: process.env.AWS_REGION || 'ap-south-1',
+      connected: dbHealth.connected,
+      database: dbHealth.database,
+      engine: dbHealth.engine,
+      clusterIdentifier: dbHealth.clusterIdentifier,
+      awsAccountId: dbHealth.awsAccountId,
+      awsRegion: dbHealth.awsRegion,
+      latencyMs: dbHealth.latencyMs,
+      tableCount: dbHealth.tableCount,
+      schemaReady: dbHealth.schemaReady,
+      sslEnabled: dbHealth.sslEnabled,
+      ...(dbHealth.serverVersion ? { serverVersion: dbHealth.serverVersion } : {}),
+      ...(dbHealth.error ? { error: dbHealth.error } : {}),
       timestamp: new Date().toISOString(),
     });
   };
@@ -740,7 +751,7 @@ async function startServer() {
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down HTTP server gracefully...`);
     server.close(() => {
-      process.exit(0);
+      void awsDb.close().finally(() => process.exit(0));
     });
     setTimeout(() => process.exit(1), 10_000).unref();
   };

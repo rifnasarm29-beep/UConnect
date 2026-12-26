@@ -25,7 +25,7 @@ import {
 import type { CustomerPortalAccount } from '../types';
 
 const MSG_CUSTOMER_NOT_REGISTERED =
-  'Your customer account is not registered with Ultra Aluminium. Please contact the company to get registered and become an authorized Ultra Aluminium Dealer.';
+  'Contact the company and get registered to become an Ultra Aluminium Dealer.';
 
 interface CustomerAuthPortalProps {
   onAuthenticated: (session: {
