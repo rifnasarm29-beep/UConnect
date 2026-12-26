@@ -319,8 +319,10 @@ export class AwsDatabaseService {
   } = { tables: {}, portalStore: null };
   private initialized = false;
   private portalSaveChain: Promise<void> = Promise.resolve();
+  private baseDir: string;
 
   constructor(baseDir: string) {
+    this.baseDir = baseDir;
     const configuredDataDir = (process.env.AWS_LOCAL_DATA_DIR || '').trim();
     const dir = configuredDataDir
       ? path.resolve(configuredDataDir)
@@ -370,14 +372,16 @@ export class AwsDatabaseService {
           });
         }
 
-        const schemaPath = path.resolve(path.dirname(this.localStorePath), '..', 'server', 'awsSchema.sql');
+        const candidateSchemaPaths = [
+          path.resolve(this.baseDir, 'server', 'awsSchema.sql'),
+          path.resolve(path.dirname(this.localStorePath), '..', 'server', 'awsSchema.sql'),
+          path.resolve(process.cwd(), 'server', 'awsSchema.sql'),
+        ];
         let schemaSql = '';
-        if (fs.existsSync(schemaPath)) {
-          schemaSql = fs.readFileSync(schemaPath, 'utf8');
-        } else {
-          const altPath = path.resolve(process.cwd(), 'server', 'awsSchema.sql');
-          if (fs.existsSync(altPath)) {
-            schemaSql = fs.readFileSync(altPath, 'utf8');
+        for (const candidatePath of candidateSchemaPaths) {
+          if (fs.existsSync(candidatePath)) {
+            schemaSql = fs.readFileSync(candidatePath, 'utf8');
+            break;
           }
         }
         if (!schemaSql) {

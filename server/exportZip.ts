@@ -113,6 +113,7 @@ export function buildZipBuffer(entries: ZipEntry[]): Buffer {
 const EXCLUDED_DIRS = new Set([
   'node_modules',
   'dist',
+  '.amplify-hosting',
   '.git',
   '.aistudio',
   '.aws-dev-data',

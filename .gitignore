@@ -8,4 +8,5 @@ coverage/
 !.env.example
 .portal-data/
 .aws-dev-data/
+.amplify-hosting/
 

@@ -30,7 +30,8 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
-const USE_STATIC_BUILD = IS_PROD || process.env.SERVE_STATIC === 'true';
+const HAS_VITE_CONFIG = fs.existsSync(path.resolve(__dirname, 'vite.config.ts'));
+const USE_STATIC_BUILD = IS_PROD || process.env.SERVE_STATIC === 'true' || !HAS_VITE_CONFIG;
 const SALES_ADMIN_EMAIL = process.env.SALES_ADMIN_EMAIL || 'rifnasarm29@gmail.com';
 
 function normalizeOriginUrl(raw: string | undefined): string | null {
@@ -684,7 +685,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const primaryDist = path.resolve(__dirname, 'dist');
+    const amplifyStatic = path.resolve(__dirname, '../../static');
+    const distDir = fs.existsSync(primaryDist) ? primaryDist : amplifyStatic;
     app.use(
       '/assets',
       express.static(path.join(distDir, 'assets'), {
