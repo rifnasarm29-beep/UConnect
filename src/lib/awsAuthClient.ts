@@ -149,10 +149,24 @@ export async function getActiveBearerToken(): Promise<string | null> {
   }
 }
 
+async function readAuthJsonSafe<T>(res: Response): Promise<T & { error?: string }> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return {} as T & { error?: string };
+  }
+  try {
+    return (await res.json()) as T & { error?: string };
+  } catch {
+    return {} as T & { error?: string };
+  }
+}
+
 export async function fetchAwsAuthStatus(): Promise<AwsAuthStatus> {
   const res = await fetch('/api/auth/status');
-  const data = (await res.json()) as AwsAuthStatus & { error?: string };
-  if (!res.ok) throw new Error(data.error || 'Failed to check AWS auth status.');
+  const data = await readAuthJsonSafe<AwsAuthStatus>(res);
+  if (!res.ok || !('superAdminEmail' in data)) {
+    throw new Error(data.error || 'AWS authentication backend (/api/auth/status) is unreachable.');
+  }
   return data;
 }
 
@@ -162,12 +176,11 @@ export async function signInWithAwsPassword(email: string, password: string): Pr
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
   });
-  const data = (await res.json()) as {
+  const data = await readAuthJsonSafe<{
     token?: string;
     expiresAt?: number;
     user?: { uid: string; email: string; displayName: string };
-    error?: string;
-  };
+  }>(res);
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Invalid email or password.');
   }
@@ -184,12 +197,11 @@ export async function registerWithAwsPassword(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await readAuthJsonSafe<{
     token?: string;
     expiresAt?: number;
     user?: { uid: string; email: string; displayName: string };
-    error?: string;
-  };
+  }>(res);
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Unable to create account.');
   }
@@ -206,12 +218,11 @@ export async function claimSuperAdminWithAwsPassword(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await readAuthJsonSafe<{
     token?: string;
     expiresAt?: number;
     user?: { uid: string; email: string; displayName: string };
-    error?: string;
-  };
+  }>(res);
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Unable to set Super Admin password.');
   }

@@ -254,8 +254,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         setError('Your browser blocked the Google Sign-In popup. Allow popups for this site and try again.');
       } else if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        if (authStatus && !authStatus.superAdminPasswordConfigured) {
+          setStaffAuthMode('claim');
+          setLoginEmail(authStatus.superAdminEmail || SUPER_ADMIN_EMAIL);
+        }
         setError(
-          `Google Sign-In is not authorized for "${host}". Use Email & Password login above, or add this domain to your OAuth authorized domains.`
+          `Google Sign-In is blocked because "${host}" is not yet in Firebase Authorized Domains (Authentication → Settings → Authorized domains). Add "${host}" there to enable Google Sign-In, or use the Email & Password / Super Admin Setup login above right now.`
         );
       } else if (code === 'auth/network-request-failed') {
         setError('Network error while connecting to Google Sign-In. Check your connection and try again.');
