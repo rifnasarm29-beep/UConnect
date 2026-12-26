@@ -115,7 +115,7 @@ export function getEffectiveStockItemName(
 }
 
 /**
- * Deterministic Firestore-safe document ID (^[A-Z0-9_]+$, max 64 chars)
+ * Deterministic database-safe document ID (^[A-Z0-9_]+$, max 64 chars)
  * derived strictly from the normalized Stock Item Name.
  */
 export function makeStockItemKey(value: string | undefined | null): string {

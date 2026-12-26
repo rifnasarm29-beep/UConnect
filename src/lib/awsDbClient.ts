@@ -8,7 +8,7 @@ export interface AwsDbInstance {
 
 const AWS_DB_INSTANCE: AwsDbInstance = { kind: 'aws-postgresql' };
 
-export function getFirestore(): AwsDbInstance {
+export function getDatabaseClient(): AwsDbInstance {
   return AWS_DB_INSTANCE;
 }
 

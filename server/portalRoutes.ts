@@ -291,12 +291,6 @@ interface PortalStoreData {
   usedOtpChallenges: Record<string, number>;
 }
 
-interface FirebaseAppletConfig {
-  projectId: string;
-  apiKey: string;
-  firestoreDatabaseId: string;
-}
-
 export interface InternalAuthContext {
   uid: string;
   email: string;
@@ -312,7 +306,6 @@ export interface PortalRoutesConfig {
   baseDir: string;
   signingSecret: string;
   salesAdminEmail: string;
-  firebaseConfig: FirebaseAppletConfig | null;
   awsDb?: AwsDatabaseService;
   awsAuth?: AwsAuthConfig;
   initialPortalStore?: Record<string, unknown> | null;
@@ -383,20 +376,6 @@ function verifyPassword(password: string, storedHash: string): boolean {
   } catch {
     return false;
   }
-}
-
-function parseFirestoreField(field: Record<string, unknown> | undefined): unknown {
-  if (!field) return undefined;
-  if ('booleanValue' in field) return Boolean(field.booleanValue);
-  if ('stringValue' in field) return String(field.stringValue);
-  if ('integerValue' in field) return Number(field.integerValue);
-  if ('doubleValue' in field) return Number(field.doubleValue);
-  if ('arrayValue' in field) {
-    const arr = (field.arrayValue as { values?: Array<Record<string, unknown>> })?.values;
-    if (!Array.isArray(arr)) return [];
-    return arr.map((v) => parseFirestoreField(v)).filter((v) => v !== undefined);
-  }
-  return undefined;
 }
 
 function maskEmail(email: string): string {
@@ -3597,7 +3576,7 @@ export function mountPortalRoutes(app: Express, cfg: PortalRoutesConfig) {
   });
 
   // =========================================================================
-  // INTERNAL STAFF RBAC ENDPOINTS (verified via Firebase ID Token + Firestore)
+  // INTERNAL STAFF RBAC ENDPOINTS (verified via AWS Staff Session Token + Database)
   // =========================================================================
 
   // Sync Customer Master, Item Master, and Conversions into portal validation cache

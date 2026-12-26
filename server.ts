@@ -20,6 +20,7 @@ import {
   type AwsAuthConfig,
 } from './server/awsAuth.ts';
 import { mountAwsDataRoutes } from './server/dataRoutes.ts';
+import { mountAdminExportRoute } from './server/exportZip.ts';
 import { mountPortalRoutes } from './server/portalRoutes.ts';
 
 dotenv.config();
@@ -55,25 +56,6 @@ const ALLOWED_CORS_ORIGINS: Set<string> = (() => {
     if (norm) origins.add(norm);
   }
   return origins;
-})();
-
-interface FirebaseAppletConfig {
-  projectId: string;
-  appId?: string;
-  apiKey: string;
-  firestoreDatabaseId: string;
-}
-
-const FIREBASE_APPLET_CONFIG: FirebaseAppletConfig | null = (() => {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
-    }
-  } catch {
-    // Ignore parse error; handler will fail closed if auth cannot be verified
-  }
-  return null;
 })();
 
 async function authorizeSalesOrderApiRequest(
@@ -125,18 +107,17 @@ async function authorizeSalesOrderApiRequest(
   }
 }
 
-// Stateless HMAC signing secret shared consistently across Dev Preview and Published Cloud Run instances
-const SIGNING_SECRET =
-  process.env.OTP_SIGNING_SECRET && process.env.OTP_SIGNING_SECRET.length >= 16
-    ? process.env.OTP_SIGNING_SECRET
-    : crypto
-        .createHash('sha256')
-        .update(
-          FIREBASE_APPLET_CONFIG
-            ? `uconnect:${FIREBASE_APPLET_CONFIG.projectId}:${FIREBASE_APPLET_CONFIG.appId}:${FIREBASE_APPLET_CONFIG.firestoreDatabaseId}:${SALES_ADMIN_EMAIL}`
-            : `${process.cwd()}:uconnect-local`
-        )
-        .digest('hex');
+// Stateless HMAC signing secret configured via OTP_SIGNING_SECRET (in-memory random fallback for local preview)
+const SIGNING_SECRET = (() => {
+  const configured = (process.env.OTP_SIGNING_SECRET || '').trim();
+  if (configured.length >= 16) {
+    return configured;
+  }
+  console.warn(
+    'OTP_SIGNING_SECRET is not set (or <16 chars); using an ephemeral random signing secret for this server process.'
+  );
+  return crypto.randomBytes(32).toString('hex');
+})();
 
 interface RateLimitBucket {
   count: number;
@@ -258,7 +239,6 @@ async function startServer() {
     db: awsDb,
     signingSecret: SIGNING_SECRET,
     salesAdminEmail: SALES_ADMIN_EMAIL,
-    firebaseApiKey: FIREBASE_APPLET_CONFIG?.apiKey,
   };
 
   let initialPortalStore = await awsDb.loadPortalStoreFromDb();
@@ -334,6 +314,7 @@ async function startServer() {
 
   mountAwsAuthRoutes(app, awsAuthCfg);
   mountAwsDataRoutes(app, awsAuthCfg, awsDb);
+  mountAdminExportRoute(app, awsAuthCfg, awsDb, __dirname);
 
   // Step 2A: Generate TOTP Secret + QR Code for Authenticator Apps
   app.post('/api/2fa/totp/setup', rateLimit2FA, async (req: Request, res: Response) => {
@@ -663,7 +644,6 @@ async function startServer() {
     baseDir: __dirname,
     signingSecret: SIGNING_SECRET,
     salesAdminEmail: SALES_ADMIN_EMAIL,
-    firebaseConfig: FIREBASE_APPLET_CONFIG,
     awsDb,
     awsAuth: awsAuthCfg,
     initialPortalStore,

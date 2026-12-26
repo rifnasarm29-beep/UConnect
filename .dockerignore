@@ -9,4 +9,3 @@ dist
 public/assets/aistudio
 *.log
 coverage
-firestore.rules.test.ts

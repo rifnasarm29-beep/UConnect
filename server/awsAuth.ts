@@ -7,14 +7,13 @@ export interface StaffAuthIdentity {
   email: string;
   displayName: string;
   emailVerified: boolean;
-  authSource: 'aws_password' | 'google_firebase';
+  authSource: 'aws_password';
 }
 
 export interface AwsAuthConfig {
   db: AwsDatabaseService;
   signingSecret: string;
   salesAdminEmail: string;
-  firebaseApiKey?: string;
 }
 
 function hashPasswordScrypt(password: string): string {
@@ -117,44 +116,7 @@ export async function verifyBearerStaffIdentity(
     };
   }
 
-  const apiKey = (cfg.firebaseApiKey || '').trim();
-  if (!apiKey) {
-    return { ok: false, status: 401, error: 'Invalid staff session token.' };
-  }
-
-  try {
-    const lookupRes = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: token }),
-      }
-    );
-    if (!lookupRes.ok) {
-      return { ok: false, status: 401, error: 'Invalid or expired authentication token.' };
-    }
-    const lookupJson = (await lookupRes.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; displayName?: string }>;
-    };
-    const fbUser = lookupJson.users?.[0];
-    if (!fbUser?.localId || !fbUser.email || !fbUser.emailVerified) {
-      return { ok: false, status: 403, error: 'Verified email account is required.' };
-    }
-    return {
-      ok: true,
-      identity: {
-        uid: fbUser.localId,
-        email: fbUser.email,
-        displayName: fbUser.displayName || fbUser.email,
-        emailVerified: true,
-        authSource: 'google_firebase',
-      },
-    };
-  } catch (err) {
-    console.error('Staff ID token verification error:', err);
-    return { ok: false, status: 500, error: 'Failed to verify authentication token.' };
-  }
+  return { ok: false, status: 401, error: 'Invalid or expired AWS staff session token.' };
 }
 
 export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
@@ -332,7 +294,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
     }
   });
 
-  // Validate current session token (AWS or Google ID token)
+  // Validate current AWS staff session token
   app.get('/api/auth/me', async (req: Request, res: Response) => {
     const authResult = await verifyBearerStaffIdentity(req, cfg);
     if (!authResult.ok) {

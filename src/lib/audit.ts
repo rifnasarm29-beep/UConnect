@@ -1,5 +1,5 @@
 import { collection, doc, serverTimestamp, setDoc, writeBatch } from './awsDbClient';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleDatabaseError, OperationType } from './dbClient';
 import { sanitizeString } from './validation';
 import { FIELD_LIMITS, type AuditAction } from '../types';
 
@@ -71,13 +71,13 @@ export async function recordAuditLog(params: AuditLogInput): Promise<void> {
       if (attempt === 0 && msg.includes('already exists')) {
         continue;
       }
-      handleFirestoreError(error, OperationType.CREATE, 'auditLogs');
+      handleDatabaseError(error, OperationType.CREATE, 'auditLogs');
     }
   }
 }
 
 /**
- * Commits multiple audit log entries in Firestore batches (400 per batch)
+ * Commits multiple audit log entries in database batches (400 per batch)
  * to avoid slow sequential network round-trips during bulk imports.
  */
 export async function recordAuditLogsBatch(entries: AuditLogInput[]): Promise<void> {
@@ -93,7 +93,7 @@ export async function recordAuditLogsBatch(entries: AuditLogInput[]): Promise<vo
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'auditLogs');
+      handleDatabaseError(error, OperationType.CREATE, 'auditLogs');
     }
   }
 }

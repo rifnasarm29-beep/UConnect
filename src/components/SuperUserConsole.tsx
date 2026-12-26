@@ -9,6 +9,7 @@ import {
 import {
   Ban,
   CheckCircle2,
+  Download,
   History,
   KeyRound,
   Layers,
@@ -18,8 +19,9 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import { getActiveBearerToken } from '../lib/awsAuthClient';
 import { recordAuditLog, recordAuditLogsBatch } from '../lib/audit';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import {
   formatRoleLabel,
   getDefaultPermissionsForRole,
@@ -96,6 +98,42 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
   const [bulkRole, setBulkRole] = useState<AssignableUserRole>('operator');
   const [bulkModule, setBulkModule] = useState<BulkModuleTarget>('sales_order');
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+
+  const isDesignatedSuperAdmin =
+    currentUser.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+
+  const handleDownloadFullBackupZip = async () => {
+    if (!isDesignatedSuperAdmin) return;
+    setDownloadingBackup(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const token = await getActiveBearerToken();
+      if (!token) throw new Error('Authentication session required.');
+      const res = await fetch('/api/admin/export-bundle.zip', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `Export failed (${res.status}).`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `uconnect-code-and-db-${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusMessage('Downloaded complete web application code & database backup (.zip).');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export backup archive.');
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
 
   const [regionDrafts, setRegionDrafts] = useState<
     Record<string, { primaryRegion: RegionCode | ''; authorizedRegions: RegionCode[] }>
@@ -189,7 +227,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(wrapped instanceof Error ? wrapped.message : 'Unable to save region access.');
       }
@@ -299,7 +337,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(wrapped instanceof Error ? wrapped.message : 'Unable to update user role.');
       }
@@ -342,7 +380,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(
           wrapped instanceof Error
@@ -389,7 +427,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(
           wrapped instanceof Error
@@ -436,7 +474,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(
           wrapped instanceof Error
@@ -483,7 +521,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(
           wrapped instanceof Error
@@ -573,7 +611,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/role_${bulkRole}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/role_${bulkRole}`);
       } catch (wrapped) {
         setError(
           wrapped instanceof Error
@@ -614,7 +652,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(wrapped instanceof Error ? wrapped.message : 'Unable to change account status.');
       }
@@ -646,7 +684,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(wrapped instanceof Error ? wrapped.message : 'Unable to reset 2FA verification.');
       }
@@ -675,7 +713,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
       onRefreshUsers?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.DELETE, `users/${target.uid}`);
+        handleDatabaseError(err, OperationType.DELETE, `users/${target.uid}`);
       } catch (wrapped) {
         setError(wrapped instanceof Error ? wrapped.message : 'Unable to delete user account.');
       }
@@ -722,6 +760,28 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
           <p className="text-xs text-slate-500">Master Users & authorized accounts</p>
         </div>
       </div>
+
+      {isDesignatedSuperAdmin && (
+        <div className="glass-panel rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Full Application Code & Database Backup (.zip)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Export the complete React + Express source code, Amazon RDS PostgreSQL schema, Customer Portal store, and live database tables in one ZIP archive.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={downloadingBackup}
+            onClick={() => void handleDownloadFullBackupZip()}
+            className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>{downloadingBackup ? 'Preparing ZIP...' : 'Download Code & DB (.zip)'}</span>
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 flex items-center justify-between gap-4 text-xs text-red-700">

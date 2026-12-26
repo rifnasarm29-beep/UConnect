@@ -1064,6 +1064,47 @@ export class AwsDatabaseService {
       });
   }
 
+  async exportAllCollections(): Promise<Record<string, unknown>> {
+    await this.init();
+    const out: Record<string, unknown> = {};
+    if (this.pool) {
+      for (const [collectionName, tableName] of Object.entries(COLLECTION_TABLE_MAP)) {
+        const res = await this.pool.query<{ id: string; data: Record<string, unknown> }>(
+          `SELECT id, data FROM ${tableName}`
+        );
+        out[collectionName] = res.rows.map((r) => {
+          if (tableName === 'users') {
+            const safeData = { ...r.data };
+            delete safeData.passwordHash;
+            return { id: r.id, data: safeData };
+          }
+          return { id: r.id, data: r.data };
+        });
+      }
+      const lineRes = await this.pool.query<{ order_id: string; id: string; data: Record<string, unknown> }>(
+        'SELECT order_id, id, data FROM order_items'
+      );
+      out.orderItems = lineRes.rows.map((r) => ({
+        orderId: r.order_id,
+        id: r.id,
+        data: r.data,
+      }));
+      return out;
+    }
+
+    for (const [bucketKey, docs] of Object.entries(this.localData.tables)) {
+      out[bucketKey] = Object.entries(docs).map(([id, data]) => {
+        if (bucketKey === 'users') {
+          const safeData = { ...data };
+          delete safeData.passwordHash;
+          return { id, data: safeData };
+        }
+        return { id, data };
+      });
+    }
+    return out;
+  }
+
   generateDocId(): string {
     return crypto.randomBytes(10).toString('hex');
   }

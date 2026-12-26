@@ -13,7 +13,7 @@ import type {
   StockItemRecord,
 } from '../types.ts';
 import { buildAuditPayload, createUniqueAuditLogId } from './audit.ts';
-import { db } from './firebase.ts';
+import { db } from './dbClient.ts';
 import type { ParsedGradeStockRow, ParsedStockImportRow } from './stockImport.ts';
 import {
   getEffectiveStockItemName,

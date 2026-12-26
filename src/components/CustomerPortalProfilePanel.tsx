@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/dbClient';
 import { recordAuditLog } from '../lib/audit';
 import { canAccessCustomerMasterModule } from '../lib/permissions';
 import {
@@ -30,7 +30,7 @@ import {
 import type { CustomerMasterRecord, CustomerPortalAccount, UserAccount } from '../types';
 
 interface CustomerPortalProfilePanelProps {
-  firebaseUser: User | null;
+  staffUser: User | null;
   userProfile: UserAccount;
   isSuperAdmin: boolean;
   customer: CustomerPortalAccount;
@@ -67,7 +67,7 @@ function cleanPhoneInput(raw: string): string {
 }
 
 export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProps> = ({
-  firebaseUser,
+  staffUser,
   userProfile,
   isSuperAdmin,
   customer,
@@ -184,11 +184,11 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
       : null);
 
   const handleCreateOneTimeLink = async () => {
-    if (!firebaseUser || !canGenerateLinks) return;
+    if (!staffUser || !canGenerateLinks) return;
     setGeneratingLink(true);
     setLocalBanner(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
       const res = await portalGenerateActivationLink(token, customer.customerAccountId, {
         expiresInHours: 24,
@@ -231,12 +231,12 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
   };
 
   const handleSavePublicPortalUrl = async () => {
-    if (!firebaseUser || !canGenerateLinks) return;
+    if (!staffUser || !canGenerateLinks) return;
     setSavingPublicUrl(true);
     setPublicUrlError(null);
     setLocalBanner(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const updatedSettings = await portalUpdateSettings(token, {
         publicPortalUrl: publicUrlDraft.trim(),
       });
@@ -260,7 +260,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
   };
 
   const handleToggleTempPassword = async () => {
-    if (!firebaseUser || !canGenerateLinks) return;
+    if (!staffUser || !canGenerateLinks) return;
     if (tempPwdVisible) {
       setTempPwdVisible(false);
       return;
@@ -271,7 +271,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
     }
     setTempPwdBusy(true);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const res = await portalRevealTempPassword(token, customer.customerAccountId);
       setRevealedTempPwd(res.tempPassword);
       setTempPwdVisible(true);
@@ -285,7 +285,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
   };
 
   const handleToggleCurrentPassword = async () => {
-    if (!firebaseUser || !isSuperAdmin) return;
+    if (!staffUser || !isSuperAdmin) return;
     if (currentPwdVisible) {
       setCurrentPwdVisible(false);
       return;
@@ -296,7 +296,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
     }
     setCurrentPwdBusy(true);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const res = await portalRevealCustomerPassword(token, customer.customerAccountId);
       setRevealedCurrentPwd(res.password);
       setCurrentPwdVisible(true);
@@ -310,7 +310,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
   };
 
   const handleSaveVerificationSource = async () => {
-    if (!firebaseUser || !isSuperAdmin) {
+    if (!staffUser || !isSuperAdmin) {
       onErrorToast?.('Only the Super User can change the verification source.');
       return;
     }
@@ -330,7 +330,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
     setSavingVerify(true);
     setLocalBanner(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const res = await portalUpdateVerificationSource(token, customer.customerAccountId, {
         method: verMethod,
         phone: cleanPhone,
@@ -358,7 +358,7 @@ export const CustomerPortalProfilePanel: React.FC<CustomerPortalProfilePanelProp
             });
           }
         } catch {
-          // Portal verification update succeeded even if Firestore master record does not exist
+          // Portal verification update succeeded even if master database record does not exist
         }
       }
 

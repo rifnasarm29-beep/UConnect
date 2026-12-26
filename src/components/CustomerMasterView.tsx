@@ -40,7 +40,7 @@ import {
   parseCustomerImportFile,
   type ParsedCustomerImportRow,
 } from '../lib/customerImport';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import { canAccessCustomerMasterModule } from '../lib/permissions';
 import { portalFetchCustomerProfile, portalSyncMasters } from '../lib/portalApi';
 import { CustomerPortalProfilePanel } from './CustomerPortalProfilePanel';
@@ -290,7 +290,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
       );
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.LIST, 'customerImportHistory');
+        handleDatabaseError(err, OperationType.LIST, 'customerImportHistory');
       } catch {
         setImportHistory([]);
       }
@@ -361,7 +361,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
       })
       .catch((err) => {
         try {
-          handleFirestoreError(err, OperationType.LIST, 'auditLogs');
+          handleDatabaseError(err, OperationType.LIST, 'auditLogs');
         } catch {
           setProfileHistory([]);
         }
@@ -706,7 +706,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
       setModalOpen(false);
     } catch (err) {
       try {
-        handleFirestoreError(
+        handleDatabaseError(
           err,
           editingCustomer ? OperationType.UPDATE : OperationType.CREATE,
           `customerMaster/${sanitized.dealerId}`
@@ -802,7 +802,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
       );
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `customerMaster/${customer.id}`);
+        handleDatabaseError(err, OperationType.UPDATE, `customerMaster/${customer.id}`);
       } catch (wrapped) {
         setActionError(
           wrapped instanceof Error ? wrapped.message : 'Unable to change customer Active status.'
@@ -1062,7 +1062,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
       void loadImportHistory();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.WRITE, 'customerMaster');
+        handleDatabaseError(err, OperationType.WRITE, 'customerMaster');
       } catch (wrapped) {
         setImportFatalError(
           wrapped instanceof Error
@@ -1127,7 +1127,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
       void refreshCounts();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.WRITE, 'customerMaster');
+        handleDatabaseError(err, OperationType.WRITE, 'customerMaster');
       } catch (wrapped) {
         setActionError(wrapped instanceof Error ? wrapped.message : 'Unable to load sample dealers.');
       }
@@ -2467,7 +2467,7 @@ export const CustomerMasterView: React.FC<CustomerMasterViewProps> = ({
                   ) : portalProfile ? (
                     <CustomerPortalProfilePanel
                       compact
-                      firebaseUser={auth.currentUser}
+                      staffUser={auth.currentUser}
                       userProfile={userProfile}
                       isSuperAdmin={isSuperAdmin}
                       customer={portalProfile}

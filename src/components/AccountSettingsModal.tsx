@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from '../lib/awsDbClient';
 import { X } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import { sanitizeString, validateUserOnboarding } from '../lib/validation';
 import { FIELD_LIMITS, type UserAccount } from '../types';
 
@@ -40,7 +40,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
       onClose();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${userProfile.uid}`);
+        handleDatabaseError(err, OperationType.UPDATE, `users/${userProfile.uid}`);
       } catch (wrapped) {
         setError(wrapped instanceof Error ? wrapped.message : 'Unable to save profile.');
       }

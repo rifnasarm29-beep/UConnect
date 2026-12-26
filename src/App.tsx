@@ -46,9 +46,9 @@ import {
   auth,
   db,
   extractErrorMessage,
-  handleFirestoreError,
+  handleDatabaseError,
   OperationType,
-} from './lib/firebase';
+} from './lib/dbClient';
 import {
   canAccessCustomerMasterModule,
   canAccessCustomerPortalAdmin,
@@ -106,7 +106,7 @@ function parseTabFromLocation(): { tab: WorkspaceTab | null; explicit: boolean }
 
 export default function App() {
   const initialLocation = useMemo(() => parseTabFromLocation(), []);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [staffUser, setStaffUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [userProfile, setUserProfile] = useState<UserAccount | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
@@ -115,7 +115,7 @@ export default function App() {
   const [urlActivationToken, setUrlActivationToken] = useState<string | null>(() =>
     readActivationTokenFromUrl()
   );
-  // Super User Customer View / Test Mode runs alongside the staff Firebase session without replacing it
+  // Super User Customer View / Test Mode runs alongside the active AWS staff session without replacing it
   const [superUserTestSession, setSuperUserTestSession] = useState<CustomerSessionState | null>(null);
   const [testModeCustomers, setTestModeCustomers] = useState<TestModeCustomerOption[]>([]);
   const [switchingTestCustomer, setSwitchingTestCustomer] = useState(false);
@@ -169,15 +169,15 @@ export default function App() {
 
   const isSuperAdmin = useMemo(() => {
     return (
-      Boolean(firebaseUser?.emailVerified) &&
-      firebaseUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+      Boolean(staffUser?.emailVerified) &&
+      staffUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
     );
-  }, [firebaseUser]);
+  }, [staffUser]);
 
-  // 1. Subscribe to Firebase Auth state
+  // 1. Subscribe to AWS staff authentication state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
+      setStaffUser(user);
       setAuthLoading(false);
       if (!user) {
         setUserProfile(null);
@@ -202,13 +202,13 @@ export default function App() {
 
   // 2. Subscribe to own user profile (including real-time suspension / 2FA reset detection)
   useEffect(() => {
-    if (!firebaseUser) return;
-    if (!firebaseUser.emailVerified) {
+    if (!staffUser) return;
+    if (!staffUser.emailVerified) {
       setUserProfile(null);
       setProfileLoading(false);
       return;
     }
-    const userDocRef = doc(db, 'users', firebaseUser.uid);
+    const userDocRef = doc(db, 'users', staffUser.uid);
     const unsub = onSnapshot(
       userDocRef,
       (snap) => {
@@ -223,18 +223,18 @@ export default function App() {
       (err) => {
         setProfileLoading(false);
         try {
-          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
+          handleDatabaseError(err, OperationType.GET, `users/${staffUser.uid}`);
         } catch (wrapped) {
           setRuntimeError(extractErrorMessage(wrapped, 'Unable to load account profile.'));
         }
       }
     );
     return () => unsub();
-  }, [firebaseUser]);
+  }, [staffUser]);
 
   const isWorkspaceReady = Boolean(
-    firebaseUser &&
-      firebaseUser.emailVerified &&
+    staffUser &&
+      staffUser.emailVerified &&
       userProfile &&
       userProfile.twoFactorVerified &&
       userProfile.accountStatus === 'active'
@@ -340,13 +340,13 @@ export default function App() {
   const shouldLoadOrders =
     isWorkspaceReady &&
     !deniedRequestedTab &&
-    Boolean(firebaseUser) &&
+    Boolean(staffUser) &&
     permissions.salesOrder &&
     effectiveTab === 'orders';
 
   const fetchOrdersPage = useCallback(
     async (mode: 'initial' | 'more') => {
-      if (!firebaseUser || !shouldLoadOrders) return;
+      if (!staffUser || !shouldLoadOrders) return;
       if (mode === 'more' && (!ordersCursorRef.current || loadingMoreOrders)) return;
 
       if (mode === 'initial') {
@@ -359,7 +359,7 @@ export default function App() {
       try {
         const scopeConstraints: QueryConstraint[] = isSuperAdmin
           ? []
-          : [where('createdBy', '==', firebaseUser.uid)];
+          : [where('createdBy', '==', staffUser.uid)];
         const baseConstraints: QueryConstraint[] = [
           ...scopeConstraints,
           orderBy('createdAt', 'desc'),
@@ -395,7 +395,7 @@ export default function App() {
         });
       } catch (err) {
         try {
-          handleFirestoreError(err, OperationType.LIST, 'orders');
+          handleDatabaseError(err, OperationType.LIST, 'orders');
         } catch (wrapped) {
           setRuntimeError(extractErrorMessage(wrapped, 'Failed to load orders.'));
         }
@@ -404,7 +404,7 @@ export default function App() {
         setLoadingMoreOrders(false);
       }
     },
-    [firebaseUser, shouldLoadOrders, isSuperAdmin, loadingMoreOrders]
+    [staffUser, shouldLoadOrders, isSuperAdmin, loadingMoreOrders]
   );
 
   useEffect(() => {
@@ -418,7 +418,7 @@ export default function App() {
     }
     void fetchOrdersPage('initial');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldLoadOrders, firebaseUser?.uid, isSuperAdmin]);
+  }, [shouldLoadOrders, staffUser?.uid, isSuperAdmin]);
 
   // 4. Cursor-paginated Users directory (Super User only, loaded on Users or Orders tab)
   const shouldLoadUsers =
@@ -473,7 +473,7 @@ export default function App() {
         });
       } catch (err) {
         try {
-          handleFirestoreError(err, OperationType.LIST, 'users');
+          handleDatabaseError(err, OperationType.LIST, 'users');
         } catch (wrapped) {
           setRuntimeError(extractErrorMessage(wrapped, 'Failed to load user directory.'));
         }
@@ -502,12 +502,12 @@ export default function App() {
   const shouldLoadAuditLogs =
     isWorkspaceReady &&
     !deniedRequestedTab &&
-    Boolean(firebaseUser) &&
+    Boolean(staffUser) &&
     (effectiveTab === 'audit' || (isSuperAdmin && effectiveTab === 'users'));
 
   const fetchAuditLogsPage = useCallback(
     async (mode: 'initial' | 'more') => {
-      if (!firebaseUser || !shouldLoadAuditLogs) return;
+      if (!staffUser || !shouldLoadAuditLogs) return;
       if (mode === 'more' && (!auditCursorRef.current || loadingMoreAuditLogs)) return;
 
       if (mode === 'initial') {
@@ -520,7 +520,7 @@ export default function App() {
       try {
         const scopeConstraints: QueryConstraint[] = isSuperAdmin
           ? []
-          : [where('actorUid', '==', firebaseUser.uid)];
+          : [where('actorUid', '==', staffUser.uid)];
         const q = query(
           collection(db, 'auditLogs'),
           ...scopeConstraints,
@@ -546,7 +546,7 @@ export default function App() {
         });
       } catch (err) {
         try {
-          handleFirestoreError(err, OperationType.LIST, 'auditLogs');
+          handleDatabaseError(err, OperationType.LIST, 'auditLogs');
         } catch (wrapped) {
           setRuntimeError(extractErrorMessage(wrapped, 'Failed to load audit logs.'));
         }
@@ -555,7 +555,7 @@ export default function App() {
         setLoadingMoreAuditLogs(false);
       }
     },
-    [firebaseUser, shouldLoadAuditLogs, isSuperAdmin, loadingMoreAuditLogs]
+    [staffUser, shouldLoadAuditLogs, isSuperAdmin, loadingMoreAuditLogs]
   );
 
   useEffect(() => {
@@ -568,7 +568,7 @@ export default function App() {
     }
     void fetchAuditLogsPage('initial');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldLoadAuditLogs, firebaseUser?.uid, isSuperAdmin]);
+  }, [shouldLoadAuditLogs, staffUser?.uid, isSuperAdmin]);
 
   // 6. Bounded one-time lookup catalogs ONLY on tabs that require dropdown lookups (Sales Order / Stock).
   // Item Master & Customer Master screens use cursor-paginated WhatsApp-style lazy loading directly.
@@ -620,7 +620,7 @@ export default function App() {
       );
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.LIST, 'itemMaster');
+        handleDatabaseError(err, OperationType.LIST, 'itemMaster');
       } catch (wrapped) {
         setRuntimeError(extractErrorMessage(wrapped, 'Failed to load Item Master lookups.'));
       }
@@ -636,12 +636,12 @@ export default function App() {
   const needsCustomerLookupCatalog =
     isWorkspaceReady &&
     !deniedRequestedTab &&
-    Boolean(firebaseUser) &&
+    Boolean(staffUser) &&
     effectiveTab === 'orders' &&
     (permissions.customerMaster || permissions.salesOrder);
 
   const loadCustomerLookupCatalog = useCallback(async () => {
-    if (!needsCustomerLookupCatalog || !firebaseUser) {
+    if (!needsCustomerLookupCatalog || !staffUser) {
       setCustomersCatalog([]);
       setCustomersLoading(false);
       return;
@@ -651,7 +651,7 @@ export default function App() {
     try {
       const scopeConstraints: QueryConstraint[] = isSuperAdmin
         ? []
-        : [where('createdBy', '==', firebaseUser.uid)];
+        : [where('createdBy', '==', staffUser.uid)];
       const snap = await getDocs(
         query(
           collection(db, 'customerMaster'),
@@ -673,14 +673,14 @@ export default function App() {
       );
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.LIST, 'customerMaster');
+        handleDatabaseError(err, OperationType.LIST, 'customerMaster');
       } catch (wrapped) {
         setRuntimeError(extractErrorMessage(wrapped, 'Failed to load Customer Master.'));
       }
     } finally {
       setCustomersLoading(false);
     }
-  }, [needsCustomerLookupCatalog, firebaseUser, isSuperAdmin]);
+  }, [needsCustomerLookupCatalog, staffUser, isSuperAdmin]);
 
   useEffect(() => {
     void loadCustomerLookupCatalog();
@@ -737,7 +737,7 @@ export default function App() {
       );
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.LIST, 'stockBalances');
+        handleDatabaseError(err, OperationType.LIST, 'stockBalances');
       } catch (wrapped) {
         setRuntimeError(extractErrorMessage(wrapped, 'Failed to load Stock data.'));
       }
@@ -753,7 +753,7 @@ export default function App() {
 
   // Auto-sync loaded master catalogs & reference stock to the Customer Portal backend
   useEffect(() => {
-    if (!isWorkspaceReady || !firebaseUser || !permissions.customerPortalAdmin) return;
+    if (!isWorkspaceReady || !staffUser || !permissions.customerPortalAdmin) return;
     if (
       itemsCatalog.length === 0 &&
       customersCatalog.length === 0 &&
@@ -779,7 +779,7 @@ export default function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const idToken = await firebaseUser.getIdToken();
+        const idToken = await staffUser.getIdToken();
         if (cancelled) return;
         await portalSyncMasters(idToken, {
           customers: customersCatalog.length > 0 ? customersCatalog : undefined,
@@ -803,7 +803,7 @@ export default function App() {
     };
   }, [
     isWorkspaceReady,
-    firebaseUser,
+    staffUser,
     permissions.customerPortalAdmin,
     customersCatalog,
     itemsCatalog,
@@ -848,7 +848,7 @@ export default function App() {
   if (!isWorkspaceReady || !userProfile) {
     return (
       <AuthGate
-        firebaseUser={firebaseUser}
+        staffUser={staffUser}
         userProfile={userProfile}
         authLoading={authLoading}
         profileLoading={profileLoading}
@@ -858,15 +858,15 @@ export default function App() {
     );
   }
 
-  // Super User Customer View / Test Mode (keeps Firebase staff session active underneath)
-  if (superUserTestSession && isSuperAdmin && firebaseUser) {
+  // Super User Customer View / Test Mode (keeps AWS staff session active underneath)
+  if (superUserTestSession && isSuperAdmin && staffUser) {
     const handleSwitchTestCustomer = async (nextCode: string) => {
       if (!nextCode || nextCode === superUserTestSession.customer.customerCode) return;
       setSwitchingTestCustomer(true);
       try {
         const prevToken = superUserTestSession.sessionToken;
         const prevCode = superUserTestSession.customer.customerCode;
-        const idToken = await firebaseUser.getIdToken();
+        const idToken = await staffUser.getIdToken();
         const nextSession = await portalStartTestMode(idToken, nextCode, prevCode);
         void portalLogoutCustomer(prevToken);
         setSuperUserTestSession(nextSession);
@@ -1120,9 +1120,9 @@ export default function App() {
                 />
               )}
 
-              {effectiveTab === 'portal' && permissions.customerPortalAdmin && firebaseUser && (
+              {effectiveTab === 'portal' && permissions.customerPortalAdmin && staffUser && (
                 <CustomerPortalAdminView
-                  firebaseUser={firebaseUser}
+                  staffUser={staffUser}
                   userProfile={userProfile}
                   isSuperAdmin={isSuperAdmin}
                   stockBalances={stockBalances}

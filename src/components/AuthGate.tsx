@@ -4,7 +4,6 @@ import {
   fetchAwsAuthStatus,
   registerWithAwsPassword,
   signInWithAwsPassword,
-  signInWithGoogleOAuth,
   signOut,
   type AwsAuthStatus,
   type User,
@@ -24,9 +23,9 @@ import {
   auth,
   db,
   extractErrorMessage,
-  handleFirestoreError,
+  handleDatabaseError,
   OperationType,
-} from '../lib/firebase';
+} from '../lib/dbClient';
 import { recordAuditLog } from '../lib/audit';
 import { sanitizeString, validateUserOnboarding } from '../lib/validation';
 import {
@@ -58,7 +57,7 @@ export function readActivationTokenFromUrl(): string | null {
 }
 
 interface AuthGateProps {
-  firebaseUser: User | null;
+  staffUser: User | null;
   userProfile: UserAccount | null;
   authLoading: boolean;
   profileLoading: boolean;
@@ -74,7 +73,7 @@ interface AuthGateProps {
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({
-  firebaseUser,
+  staffUser,
   userProfile,
   authLoading,
   profileLoading,
@@ -115,7 +114,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [submittingProfile, setSubmittingProfile] = useState(false);
 
   const isSuperUserEmail =
-    firebaseUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+    staffUser?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
 
   useEffect(() => {
     let active = true;
@@ -152,15 +151,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   }, []);
 
   useEffect(() => {
-    if (firebaseUser) {
-      setDisplayName((prev) => prev || firebaseUser.displayName || '');
+    if (staffUser) {
+      setDisplayName((prev) => prev || staffUser.displayName || '');
       if (userProfile) {
-        setDisplayName(userProfile.displayName || firebaseUser.displayName || '');
+        setDisplayName(userProfile.displayName || staffUser.displayName || '');
         setDepartment(userProfile.department || 'Operations');
         setPhone(userProfile.phone || '');
       }
     }
-  }, [firebaseUser, userProfile]);
+  }, [staffUser, userProfile]);
 
   const readJsonSafe = async (res: Response): Promise<Record<string, any>> => {
     const contentType = res.headers.get('content-type') || '';
@@ -199,15 +198,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   useEffect(() => {
     if (authLoading || profileLoading) return;
     if (
-      firebaseUser &&
-      firebaseUser.email &&
+      staffUser &&
+      staffUser.email &&
       (!userProfile || !userProfile.twoFactorVerified) &&
       method === 'totp' &&
       !totpSetupToken
     ) {
-      void initTotpSetup(firebaseUser);
+      void initTotpSetup(staffUser);
     }
-  }, [authLoading, profileLoading, firebaseUser, userProfile, method, totpSetupToken]);
+  }, [authLoading, profileLoading, staffUser, userProfile, method, totpSetupToken]);
 
   const handleAwsPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -238,48 +237,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setSigningIn(true);
-    setError(null);
-    try {
-      await signInWithGoogleOAuth();
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setError('Google Sign-In window was closed before completing sign-in. Please try again.');
-      } else if (code === 'auth/popup-blocked') {
-        setError('Your browser blocked the Google Sign-In popup. Allow popups for this site and try again.');
-      } else if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        if (authStatus && !authStatus.superAdminPasswordConfigured) {
-          setStaffAuthMode('claim');
-          setLoginEmail(authStatus.superAdminEmail || SUPER_ADMIN_EMAIL);
-        }
-        setError(
-          `Google Sign-In is blocked because "${host}" is not yet in Firebase Authorized Domains (Authentication → Settings → Authorized domains). Add "${host}" there to enable Google Sign-In, or use the Email & Password / Super Admin Setup login above right now.`
-        );
-      } else if (code === 'auth/network-request-failed') {
-        setError('Network error while connecting to Google Sign-In. Check your connection and try again.');
-      } else {
-        setError(extractErrorMessage(err, 'Google Sign-In failed. Please try again.'));
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
   const handleSendEmailOtp = async () => {
-    if (!firebaseUser?.email) return;
+    if (!staffUser?.email) return;
     setBusy2FA(true);
     setError(null);
     try {
       const res = await fetch('/api/2fa/email/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid: firebaseUser.uid, email: firebaseUser.email }),
+        body: JSON.stringify({ uid: staffUser.uid, email: staffUser.email }),
       });
       const data = await readJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Failed to issue email verification code.');
@@ -296,7 +262,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleCompleteTwoStepVerification = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser?.email) return;
+    if (!staffUser?.email) return;
 
     const validationError = validateUserOnboarding({ displayName, department, phone });
     if (validationError) {
@@ -321,8 +287,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
+            uid: staffUser.uid,
+            email: staffUser.email,
             code: cleanedCode,
             setupToken: totpSetupToken,
           }),
@@ -338,8 +304,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
+            uid: staffUser.uid,
+            email: staffUser.email,
             code: cleanedCode,
             challengeToken: emailChallengeToken,
           }),
@@ -359,9 +325,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         const assignedRole = isSuperUserEmail ? 'super_admin' : requestedRole;
         const nowIso = new Date().toISOString();
         try {
-          await setDoc(doc(db, 'users', firebaseUser.uid), {
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
+          await setDoc(doc(db, 'users', staffUser.uid), {
+            uid: staffUser.uid,
+            email: staffUser.email,
             displayName: cleanName,
             department: cleanDept,
             phone: cleanPhone,
@@ -372,34 +338,34 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             twoFactorEnrolledAt: serverTimestamp(),
             twoFactorProofToken: proofToken,
             canAccessSalesOrder: isSuperUserEmail || assignedRole === 'operator',
-            salesOrderAccessUpdatedBy: isSuperUserEmail ? firebaseUser.email : 'system_onboarding',
+            salesOrderAccessUpdatedBy: isSuperUserEmail ? staffUser.email : 'system_onboarding',
             salesOrderAccessUpdatedAt: nowIso,
             canEditCustomerMaster: isSuperUserEmail,
-            customerMasterAccessUpdatedBy: isSuperUserEmail ? firebaseUser.email : '',
+            customerMasterAccessUpdatedBy: isSuperUserEmail ? staffUser.email : '',
             customerMasterAccessUpdatedAt: isSuperUserEmail ? nowIso : '',
             canEditItemMaster: isSuperUserEmail,
-            itemMasterAccessUpdatedBy: isSuperUserEmail ? firebaseUser.email : '',
+            itemMasterAccessUpdatedBy: isSuperUserEmail ? staffUser.email : '',
             itemMasterAccessUpdatedAt: isSuperUserEmail ? nowIso : '',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `users/${firebaseUser.uid}`);
+          handleDatabaseError(err, OperationType.CREATE, `users/${staffUser.uid}`);
         }
 
         await recordAuditLog({
-          actorUid: firebaseUser.uid,
-          actorEmail: firebaseUser.email,
+          actorUid: staffUser.uid,
+          actorEmail: staffUser.email,
           actorName: cleanName,
           action: 'USER_CREATED_2FA',
           targetType: 'user',
-          targetId: firebaseUser.uid,
+          targetId: staffUser.uid,
           summary: `Account created and verified via ${method === 'totp' ? 'Authenticator TOTP' : 'Email OTP'} (${assignedRole})`,
         });
       } else {
         // Re-verification after Super User reset
         try {
-          await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          await updateDoc(doc(db, 'users', staffUser.uid), {
             displayName: cleanName,
             department: cleanDept,
             phone: cleanPhone,
@@ -410,15 +376,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
+          handleDatabaseError(err, OperationType.UPDATE, `users/${staffUser.uid}`);
         }
 
         await recordAuditLog({
-          actorUid: firebaseUser.uid,
-          actorEmail: firebaseUser.email,
+          actorUid: staffUser.uid,
+          actorEmail: staffUser.email,
           action: 'USER_CREATED_2FA',
           targetType: 'user',
-          targetId: firebaseUser.uid,
+          targetId: staffUser.uid,
           summary: `Completed 2-step re-verification via ${method === 'totp' ? 'Authenticator TOTP' : 'Email OTP'}`,
         });
       }
@@ -444,7 +410,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   }
 
   // Suspended Account Gate
-  if (firebaseUser && userProfile && userProfile.accountStatus === 'suspended') {
+  if (staffUser && userProfile && userProfile.accountStatus === 'suspended') {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-8 space-y-6">
@@ -477,7 +443,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   }
 
   // Unauthenticated Sign-In Gate — Botanical Frosted Glass Theme
-  if (!firebaseUser) {
+  if (!staffUser) {
     return (
       <div className="min-h-screen uconnect-canvas flex flex-col justify-center p-5 sm:p-8 overflow-hidden relative">
         {/* Soft ambient emerald, lime & warm sunshine glow behind glass */}
@@ -537,9 +503,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <KeyRound className="w-4 h-4" />
                   </div>
                   <div className="space-y-1">
-                    <p className="text-sm font-semibold text-slate-900">Google Auth</p>
+                    <p className="text-sm font-semibold text-slate-900">AWS Staff Auth</p>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Verified OAuth identity with cryptographic email validation.
+                      Verified corporate email & scrypt password authentication.
                     </p>
                   </div>
                 </div>
@@ -649,7 +615,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                     {staffAuthMode === 'claim'
                       ? `Claim initial AWS password access for Super User (${SUPER_ADMIN_EMAIL}).`
-                      : 'Sign in with your corporate email & password stored in the AWS database, or use Google Sign-In.'}
+                      : 'Sign in with your corporate email & password stored in the AWS database.'}
                   </p>
                 </div>
 
@@ -767,22 +733,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </button>
                 </form>
 
-                <div className="relative flex items-center py-1">
-                  <div className="flex-grow border-t border-slate-200" />
-                  <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-slate-400">or</span>
-                  <div className="flex-grow border-t border-slate-200" />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void handleGoogleSignIn()}
-                  disabled={signingIn}
-                  className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Continue with Google</span>
-                </button>
-
                 <p className="text-[11px] text-slate-500 leading-relaxed">
                   All records, permissions, and audit logs are guarded on the AWS backend and persisted in Amazon RDS PostgreSQL.
                 </p>
@@ -806,7 +756,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-medium text-emerald-700">
               <CheckCircle2 className="w-4 h-4" />
-              <span>Step 1 Complete · Identity Verified ({firebaseUser.email})</span>
+              <span>Step 1 Complete · Identity Verified ({staffUser.email})</span>
             </div>
             <h1 className="text-xl font-semibold text-slate-900">
               {userProfile ? 'Complete Two-Step Re-Verification' : 'Step 2 · Account Creation & Two-Step Verification'}
@@ -990,7 +940,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       </code>
                       <button
                         type="button"
-                        onClick={() => void initTotpSetup(firebaseUser)}
+                        onClick={() => void initTotpSetup(staffUser)}
                         disabled={busy2FA}
                         title="Regenerate QR Code"
                         className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md transition-colors shrink-0"
@@ -1023,7 +973,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
                     <p className="text-sm font-medium text-slate-900">
-                      Send a 6-digit verification code to <span className="font-mono">{firebaseUser.email}</span>
+                      Send a 6-digit verification code to <span className="font-mono">{staffUser.email}</span>
                     </p>
                     <p className="text-xs text-slate-600">
                       Valid for 10 minutes. Verified server-side via HMAC challenge token.
@@ -1057,7 +1007,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     )}
                     {emailDeliveryMode === 'smtp' && (
                       <p className="text-xs text-emerald-700">
-                        Verification code dispatched to {firebaseUser.email}. Check your inbox.
+                        Verification code dispatched to {staffUser.email}. Check your inbox.
                       </p>
                     )}
 

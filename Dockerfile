@@ -29,7 +29,6 @@ COPY --from=builder --chown=node:node /app/server.ts ./server.ts
 COPY --from=builder --chown=node:node /app/server ./server
 COPY --from=builder --chown=node:node /app/src/lib/orderDocBuilder.ts ./src/lib/orderDocBuilder.ts
 COPY --from=builder --chown=node:node /app/src/types.ts ./src/types.ts
-COPY --from=builder --chown=node:node /app/firebase-applet-config.json ./firebase-applet-config.json
 
 USER node
 

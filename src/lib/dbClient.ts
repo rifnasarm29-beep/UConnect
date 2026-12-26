@@ -1,8 +1,8 @@
-import { auth, googleProvider } from './awsAuthClient.ts';
-import { doc, getDocFromServer, getFirestore } from './awsDbClient.ts';
+import { auth } from './awsAuthClient.ts';
+import { doc, getDatabaseClient, getDocFromServer } from './awsDbClient.ts';
 
-export const db = getFirestore();
-export { auth, googleProvider };
+export const db = getDatabaseClient();
+export { auth };
 
 async function testConnection(): Promise<void> {
   if (typeof window === 'undefined') return;
@@ -54,7 +54,7 @@ export function extractErrorMessage(error: unknown, fallback = 'An unexpected er
   return raw;
 }
 
-export function handleFirestoreError(
+export function handleDatabaseError(
   error: unknown,
   operationType: OperationType,
   path: string | null

@@ -34,7 +34,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { buildAuditPayload, createUniqueAuditLogId } from '../lib/audit';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import {
   buildCombinedOrdersPdfArrayBuffer,
   buildOrdersExcelArrayBuffer,
@@ -603,7 +603,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       onRefreshOrders?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+        handleDatabaseError(err, OperationType.UPDATE, `orders/${order.id}`);
       } catch (wrapped) {
         setActionError(wrapped instanceof Error ? wrapped.message : 'Unable to confirm order.');
       }
@@ -640,7 +640,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       onRefreshOrders?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+        handleDatabaseError(err, OperationType.UPDATE, `orders/${order.id}`);
       } catch (wrapped) {
         setActionError(wrapped instanceof Error ? wrapped.message : 'Unable to update delivery date.');
       }
@@ -710,7 +710,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       onRefreshOrders?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+        handleDatabaseError(err, OperationType.UPDATE, `orders/${order.id}`);
       } catch (wrapped) {
         setActionError(wrapped instanceof Error ? wrapped.message : 'Failed to update status.');
       }
@@ -773,7 +773,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       onRefreshOrders?.();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.DELETE, `orders/${order.id}`);
+        handleDatabaseError(err, OperationType.DELETE, `orders/${order.id}`);
       } catch (wrapped) {
         setActionError(wrapped instanceof Error ? wrapped.message : 'Unable to delete sales order.');
       }

@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildAuditPayload, createUniqueAuditLogId } from '../lib/audit';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import {
   formatWeight,
   getCompetitorCodesForItem,
@@ -407,7 +407,7 @@ export const ItemCodeConversionView: React.FC<ItemCodeConversionViewProps> = ({
       setEditingItem(null);
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, `itemMaster/${editingItem.id}`);
+        handleDatabaseError(err, OperationType.UPDATE, `itemMaster/${editingItem.id}`);
       } catch (wrapped) {
         setEditError(
           wrapped instanceof Error ? wrapped.message : 'Unable to update company codes.'

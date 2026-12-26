@@ -13,7 +13,7 @@ import {
 } from '../lib/awsDbClient';
 import { AlertTriangle, CheckCircle2, Plus, Tag, Trash2, X } from 'lucide-react';
 import { buildAuditPayload, createUniqueAuditLogId } from '../lib/audit';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import {
   calculateStockMetrics,
   formatStockQty,
@@ -1038,7 +1038,7 @@ export const SalesOrderModal: React.FC<SalesOrderModalProps> = ({
       onClose();
     } catch (err) {
       try {
-        handleFirestoreError(
+        handleDatabaseError(
           err,
           editingOrder ? OperationType.UPDATE : OperationType.CREATE,
           editingOrder ? `orders/${editingOrder.id}` : 'orders'

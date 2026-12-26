@@ -28,7 +28,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/dbClient';
 import { recordAuditLog } from '../lib/audit';
 import { canAccessCustomerMasterModule, formatRoleLabel } from '../lib/permissions';
 import { normalizeCustomerRecord } from '../lib/validation';
@@ -67,7 +67,7 @@ import {
 } from '../types';
 
 interface CustomerPortalAdminViewProps {
-  firebaseUser: User;
+  staffUser: User;
   userProfile: UserAccount;
   isSuperAdmin: boolean;
   onOpenSalesOrder: (series: OrderSeries) => void;
@@ -118,7 +118,7 @@ function getStatusBadgeClasses(status: CustomerOrderStatus): string {
 }
 
 export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = ({
-  firebaseUser,
+  staffUser,
   userProfile,
   isSuperAdmin,
   onOpenSalesOrder,
@@ -213,7 +213,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     if (!isSuperAdmin) return;
     setTestOrdersLoading(true);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const list = await portalFetchTestOrders(token);
       setTestOrders(list);
     } catch (err) {
@@ -221,13 +221,13 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     } finally {
       setTestOrdersLoading(false);
     }
-  }, [firebaseUser, isSuperAdmin]);
+  }, [staffUser, isSuperAdmin]);
 
   const loadOverview = useCallback(async (): Promise<PortalInternalOverview | null> => {
     setLoading(true);
     setError(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const data = await portalFetchInternalOverview(token);
       setOverview(data);
       setSettingsDraft(data.settings || {});
@@ -242,7 +242,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     } finally {
       setLoading(false);
     }
-  }, [firebaseUser]);
+  }, [staffUser]);
 
   useEffect(() => {
     void loadOverview();
@@ -259,7 +259,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const [custSnap, itemSnap, convSnap] = await Promise.all([
         getDocs(
           query(
@@ -342,7 +342,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
       setLoadingShareTempPwd(true);
       void (async () => {
         try {
-          const token = await firebaseUser.getIdToken();
+          const token = await staffUser.getIdToken();
           const res = await portalRevealTempPassword(token, cust.customerAccountId);
           setGeneratedActivation((prev) =>
             prev ? { ...prev, tempPassword: res.tempPassword } : prev
@@ -361,7 +361,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setGeneratingActivation(true);
     setError(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
       const res = await portalGenerateActivationLink(token, activationTarget.customerAccountId, {
         expiresInHours: activationExpiryHours,
@@ -389,7 +389,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
       const res = await portalGenerateActivationLink(token, cust.customerAccountId, {
         expiresInHours: 24,
@@ -447,7 +447,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setRevealingPasswordIds((prev) => ({ ...prev, [id]: true }));
     setError(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const res = await portalRevealCustomerPassword(token, id);
       setRevealedPasswords((prev) => ({ ...prev, [id]: res.password }));
     } catch (err) {
@@ -475,7 +475,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setEnteringTestMode(true);
     setError(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const session = await portalStartTestMode(token, customerCode);
       onEnterTestMode(session, overview?.testModeCustomers || []);
     } catch (err) {
@@ -490,7 +490,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       await portalDeleteTestOrder(token, orderRef);
       setConfirmDeleteTestRef(null);
       setStatusMessage(`Deleted Super User Test Order ${orderRef}.`);
@@ -520,7 +520,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const approvedLines = selectedOrder.lines.map((l) => ({
         lineNumber: l.lineNumber,
         approvedQuantity: Number.isFinite(approvedQtyMap[l.lineNumber])
@@ -600,7 +600,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const mappedAccountStatus: 'active' | 'suspended' =
         custLoginStatusDraft === 'active' ? 'active' : 'suspended';
 
@@ -621,7 +621,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
         assignedAsmName: custAsmNameDraft.trim(),
       });
 
-      // Best-effort sync back to authoritative Firestore customerMaster document
+      // Best-effort sync back to authoritative database customerMaster document
       if (canEditMaster) {
         try {
           const masterRef = doc(db, 'customerMaster', editingCustomer.customerCode.toUpperCase());
@@ -681,7 +681,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
 
   const handleMarkNotifRead = async (id: string) => {
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       await portalMarkInternalNotifRead(token, id);
       setOverview((prev) =>
         prev
@@ -695,7 +695,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
 
   const handleMarkAllNotifsRead = async () => {
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       await portalMarkAllInternalNotifsRead(token);
       setOverview((prev) =>
         prev ? { ...prev, notifications: prev.notifications.map((n) => ({ ...n, isRead: true })) } : prev
@@ -710,7 +710,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const updated = await portalUpdateSettings(token, settingsDraft);
       setOverview((prev) => (prev ? { ...prev, settings: updated } : prev));
       setSettingsDraft(updated);
@@ -730,7 +730,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
     setError(null);
     setStatusMessage(null);
     try {
-      const token = await firebaseUser.getIdToken();
+      const token = await staffUser.getIdToken();
       const updated = await portalUpdateSettings(token, {
         publicPortalUrl: publicUrlDraft.trim(),
       });
@@ -1165,7 +1165,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
       {/* ==================== SUB-TAB: CUSTOMER LOGIN MANAGEMENT ==================== */}
       {subTab === 'customers' && selectedProfileCustomer && (
         <CustomerPortalProfilePanel
-          firebaseUser={firebaseUser}
+          staffUser={staffUser}
           userProfile={userProfile}
           isSuperAdmin={isSuperAdmin}
           customer={selectedProfileCustomer}

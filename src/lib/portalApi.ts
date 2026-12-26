@@ -514,7 +514,7 @@ export async function portalMarkAllNotificationsRead(sessionToken: string) {
 }
 
 // =========================================================================
-// Internal Staff API Helpers (Firebase ID Token Bearer)
+// Internal Staff API Helpers (AWS Staff Bearer Token)
 // =========================================================================
 
 export async function portalSyncMasters(

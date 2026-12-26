@@ -34,7 +34,7 @@ import {
 import { useLazyMasterList } from '../hooks/useLazyMasterList';
 import { useViewport } from '../hooks/useViewport';
 import { buildAuditPayload, createUniqueAuditLogId } from '../lib/audit';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import {
   buildItemTemplateExcelBuffer,
   generateItemImportRefNumber,
@@ -250,7 +250,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
         if (cancelled) return;
         setModalConversionsLoading(false);
         try {
-          handleFirestoreError(err, OperationType.LIST, 'itemCodeConversions');
+          handleDatabaseError(err, OperationType.LIST, 'itemCodeConversions');
         } catch (wrapped) {
           setActionError(wrapped instanceof Error ? wrapped.message : 'Unable to load item conversions.');
         }
@@ -381,7 +381,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
       );
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.LIST, 'itemImportHistory');
+        handleDatabaseError(err, OperationType.LIST, 'itemImportHistory');
       } catch {
         setImportHistory([]);
       }
@@ -743,7 +743,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
       setModalOpen(false);
     } catch (err) {
       try {
-        handleFirestoreError(
+        handleDatabaseError(
           err,
           editingItem ? OperationType.UPDATE : OperationType.CREATE,
           `itemMaster/${sanitized.itemCode}`
@@ -814,7 +814,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
       }[] = [];
       let liveUnchanged = 0;
 
-      // Batch-fetch live Item Master records using Firestore `in` queries (30 IDs max per query)
+      // Batch-fetch live Item Master records using database `in` queries (30 IDs max per query)
       const candidateCodes = Array.from(new Set(candidateRows.map((r) => r.itemCode)));
       const liveExistingMap = new Map<string, ItemMasterRecord>();
       const IN_CHUNK_SIZE = 30;
@@ -976,7 +976,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
       void loadImportHistory();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.WRITE, 'itemMaster');
+        handleDatabaseError(err, OperationType.WRITE, 'itemMaster');
       } catch (wrapped) {
         setImportFatalError(
           wrapped instanceof Error
@@ -1046,7 +1046,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
       void refreshUnclassifiedCount();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.UPDATE, 'itemMaster');
+        handleDatabaseError(err, OperationType.UPDATE, 'itemMaster');
       } catch (wrapped) {
         setBackfillError(
           wrapped instanceof Error
@@ -1106,7 +1106,7 @@ export const ItemMasterView: React.FC<ItemMasterViewProps> = ({
       void refreshUnclassifiedCount();
     } catch (err) {
       try {
-        handleFirestoreError(err, OperationType.WRITE, 'itemMaster');
+        handleDatabaseError(err, OperationType.WRITE, 'itemMaster');
       } catch (wrapped) {
         setActionError(wrapped instanceof Error ? wrapped.message : 'Unable to load starter catalog.');
       }

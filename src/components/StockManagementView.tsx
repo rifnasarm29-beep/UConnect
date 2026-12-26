@@ -29,9 +29,9 @@ import { useViewport } from '../hooks/useViewport';
 import {
   db,
   extractErrorMessage,
-  handleFirestoreError,
+  handleDatabaseError,
   OperationType,
-} from '../lib/firebase';
+} from '../lib/dbClient';
 import {
   buildGradeStockCsvTemplate,
   buildGradeStockTemplateBuffer,
@@ -157,7 +157,7 @@ export const StockManagementView: React.FC<StockManagementViewProps> = ({
   const isSalesAdmin = isSuperAdmin || userProfile.role === 'manager';
   const [activeSubTab, setActiveSubTab] = useState<StockSubTab>('gradeStock');
 
-  // Lazy paginated Firestore history (only fetched when activeSubTab === 'history')
+  // Lazy paginated database history (only fetched when activeSubTab === 'history')
   const UPLOAD_HISTORY_PAGE_SIZE = 25;
   const MOVEMENTS_PAGE_SIZE = 40;
   const [uploadHistory, setUploadHistory] = useState<StockUploadHistoryRecord[]>([]);
@@ -261,7 +261,7 @@ export const StockManagementView: React.FC<StockManagementViewProps> = ({
         });
       } catch (err) {
         try {
-          handleFirestoreError(err, OperationType.LIST, 'stockUploadHistory');
+          handleDatabaseError(err, OperationType.LIST, 'stockUploadHistory');
         } catch (wrapped) {
           setDataError(extractErrorMessage(wrapped, 'Failed to load stock upload history.'));
         }
@@ -311,7 +311,7 @@ export const StockManagementView: React.FC<StockManagementViewProps> = ({
         });
       } catch (err) {
         try {
-          handleFirestoreError(err, OperationType.LIST, 'stockMovements');
+          handleDatabaseError(err, OperationType.LIST, 'stockMovements');
         } catch (wrapped) {
           setDataError(extractErrorMessage(wrapped, 'Failed to load stock movements.'));
         }

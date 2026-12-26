@@ -13,14 +13,14 @@ import {
   type QueryConstraint,
   type QueryDocumentSnapshot,
 } from '../lib/awsDbClient';
-import { db, extractErrorMessage, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, extractErrorMessage, handleDatabaseError, OperationType } from '../lib/dbClient';
 
 export interface LazyMasterListOptions<T extends { id: string }> {
-  /** Firestore collection name (e.g., 'itemMaster' | 'customerMaster') */
+  /** Database collection name (e.g., 'itemMaster' | 'customerMaster') */
   collectionName: string;
-  /** Primary indexed code field enforced by firestore.rules (>= '') */
+  /** Primary indexed code field enforced by backend query rules (>= '') */
   codeField: string;
-  /** Optional equality filters pushed down to Firestore query (must match index/rules) */
+  /** Optional equality filters pushed down to server query */
   serverFilters?: QueryConstraint[];
   /** Optional base equality filters applied to KPI count queries (e.g., owner scoping) */
   countBaseFilters?: QueryConstraint[];
@@ -64,7 +64,7 @@ export interface LazyMasterListResult<T extends { id: string }> {
 const MAX_SCAN_CHUNKS_PER_FETCH = 2;
 
 /**
- * Cursor-paginated Firestore lazy-loading hook (WhatsApp-style infinite scroll).
+ * Cursor-paginated database lazy-loading hook (WhatsApp-style infinite scroll).
  * - Initially loads ~2x viewport height records via limit(initialBatchSize).
  * - Automatically appends next batch via startAfter(lastDoc) when the bottom sentinel nears view.
  * - Uses server-side getCountFromServer for KPI totals without downloading the full collection.
@@ -161,8 +161,8 @@ export function useLazyMasterList<T extends { id: string }>({
       const colRef = collection(db, collectionName);
       const predicate = clientPredicateRef.current;
       const isScanning = hasClientFilterRef.current && Boolean(predicate);
-      // When substring-searching, scan bounded Firestore chunks per roundtrip
-      const firestoreLimit = isScanning ? Math.min(80, Math.max(targetSize * 2, 40)) : targetSize;
+      // When substring-searching, scan bounded database chunks per roundtrip
+      const pageFetchLimit = isScanning ? Math.min(80, Math.max(targetSize * 2, 40)) : targetSize;
 
       const collected: T[] = [];
       let rawReadThisCall = 0;
@@ -178,7 +178,7 @@ export function useLazyMasterList<T extends { id: string }>({
             orderBy(codeField, 'asc'),
             orderBy(documentId(), 'asc'),
             ...(cursor ? [startAfter(cursor)] : []),
-            limit(firestoreLimit),
+            limit(pageFetchLimit),
           ];
 
           const snap = await getDocs(query(colRef, ...constraints));
@@ -196,7 +196,7 @@ export function useLazyMasterList<T extends { id: string }>({
             }
           }
 
-          if (snap.docs.length < firestoreLimit) {
+          if (snap.docs.length < pageFetchLimit) {
             exhausted = true;
             break;
           }
@@ -228,7 +228,7 @@ export function useLazyMasterList<T extends { id: string }>({
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
         try {
-          handleFirestoreError(err, OperationType.LIST, collectionName);
+          handleDatabaseError(err, OperationType.LIST, collectionName);
         } catch (wrapped) {
           setError(extractErrorMessage(wrapped, `Unable to load ${collectionName}.`));
         }
