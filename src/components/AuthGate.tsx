@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { apiUrl, parseApiJson } from '../lib/apiUrl';
+import { apiFetch, parseApiJson } from '../lib/apiUrl';
 import {
   claimSuperAdminWithAwsPassword,
   confirmAwsPasswordReset,
@@ -190,7 +190,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setBusy2FA(true);
     setError(null);
     try {
-      const res = await fetch(apiUrl('/api/2fa/totp/setup'), {
+      const res = await apiFetch('/api/2fa/totp/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uid: user.uid, email: user.email }),
@@ -293,7 +293,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setBusy2FA(true);
     setError(null);
     try {
-      const res = await fetch(apiUrl('/api/2fa/email/send'), {
+      const res = await apiFetch('/api/2fa/email/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uid: staffUser.uid, email: staffUser.email }),
@@ -338,7 +338,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       let proofToken = '';
       if (method === 'totp') {
         if (!totpSetupToken) throw new Error('Authenticator setup session expired. Regenerate QR code.');
-        const res = await fetch(apiUrl('/api/2fa/totp/verify'), {
+        const res = await apiFetch('/api/2fa/totp/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -355,7 +355,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         proofToken = data.proofToken;
       } else {
         if (!emailChallengeToken) throw new Error('Request an email verification code first.');
-        const res = await fetch(apiUrl('/api/2fa/email/verify'), {
+        const res = await apiFetch('/api/2fa/email/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

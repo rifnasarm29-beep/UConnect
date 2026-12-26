@@ -13,7 +13,7 @@ import {
 } from '../lib/awsDbClient';
 import { AlertTriangle, CheckCircle2, Plus, Tag, Trash2, X } from 'lucide-react';
 import { buildAuditPayload, createUniqueAuditLogId } from '../lib/audit';
-import { apiUrl } from '../lib/apiUrl';
+import { apiFetch } from '../lib/apiUrl';
 import { auth, db, handleDatabaseError, OperationType } from '../lib/dbClient';
 import {
   calculateStockMetrics,
@@ -996,7 +996,7 @@ export const SalesOrderModal: React.FC<SalesOrderModalProps> = ({
         let notificationMessage = `Sales Order ${finalOrderNumber} confirmed and saved.`;
         try {
           const idToken = await auth.currentUser?.getIdToken();
-          const notifyRes = await fetch(apiUrl('/api/orders/notify'), {
+          const notifyRes = await apiFetch('/api/orders/notify', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

@@ -1,4 +1,4 @@
-import { apiUrl, parseApiJson } from './apiUrl.ts';
+import { apiFetch, parseApiJson } from './apiUrl.ts';
 import type {
   CustomerMasterRecord,
   CustomerOrderStatus,
@@ -98,7 +98,7 @@ export async function portalListPublicCustomers(q = '') {
   const url = params.toString()
     ? `/api/portal/auth/customers?${params.toString()}`
     : '/api/portal/auth/customers';
-  const res = await fetch(apiUrl(url));
+  const res = await apiFetch(url);
   const data = await readJson<{ customers: PublicCustomerDirectoryItem[] }>(res);
   if (!res.ok) throw new Error(data.error || 'Unable to load registered customer list.');
   return data.customers || [];
@@ -106,7 +106,7 @@ export async function portalListPublicCustomers(q = '') {
 
 export async function portalInspectActivationLink(token: string) {
   const params = new URLSearchParams({ token });
-  const res = await fetch(apiUrl(`/api/portal/auth/activate/inspect?${params.toString()}`));
+  const res = await apiFetch(`/api/portal/auth/activate/inspect?${params.toString()}`);
   const data = await readJson<{
     valid: boolean;
     requiresTempPassword?: boolean;
@@ -125,7 +125,7 @@ export async function portalVerifyActivationTempPassword(params: {
   token: string;
   tempPassword: string;
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/activate/verify-temp-password'), {
+  const res = await apiFetch('/api/portal/auth/activate/verify-temp-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -152,7 +152,7 @@ export async function portalSendActivationOtp(params: {
   email: string;
   verifyMethod: 'phone' | 'email' | 'sms_otp' | 'email_otp';
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/activate/send-otp'), {
+  const res = await apiFetch('/api/portal/auth/activate/send-otp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -175,7 +175,7 @@ export async function portalSetActivationPassword(params: {
   token?: string;
   password: string;
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/activate/set-password'), {
+  const res = await apiFetch('/api/portal/auth/activate/set-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -198,7 +198,7 @@ export async function portalVerifyActivationOtp(params: {
   otpChallengeToken?: string;
   otp: string;
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/activate/verify-otp'), {
+  const res = await apiFetch('/api/portal/auth/activate/verify-otp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -233,7 +233,7 @@ export async function portalCompleteActivation(params: {
   shippingAddress: string;
   preferredVerificationMethod: 'email_otp' | 'sms_otp';
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/activate/complete'), {
+  const res = await apiFetch('/api/portal/auth/activate/complete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -256,7 +256,7 @@ export async function portalRequestLoginOtp(params: {
   email?: string;
   phone?: string;
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/otp-login/send'), {
+  const res = await apiFetch('/api/portal/auth/otp-login/send', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -283,7 +283,7 @@ export async function portalVerifyLoginOtp(params: {
   challengeToken: string;
   code: string;
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/otp-login/verify'), {
+  const res = await apiFetch('/api/portal/auth/otp-login/verify', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -305,7 +305,7 @@ export async function portalPasswordLogin(params: {
   identifier: string;
   password: string;
 }) {
-  const res = await fetch(apiUrl('/api/portal/auth/password-login'), {
+  const res = await apiFetch('/api/portal/auth/password-login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -324,7 +324,7 @@ export async function portalPasswordLogin(params: {
 
 export async function portalLogoutCustomer(sessionToken: string) {
   try {
-    await fetch(apiUrl('/api/portal/auth/logout'), {
+    await apiFetch('/api/portal/auth/logout', {
       method: 'POST',
       headers: { Authorization: `Bearer ${sessionToken}` },
     });
@@ -334,7 +334,7 @@ export async function portalLogoutCustomer(sessionToken: string) {
 }
 
 export async function portalFetchMe(sessionToken: string) {
-  const res = await fetch(apiUrl('/api/portal/auth/me'), {
+  const res = await apiFetch('/api/portal/auth/me', {
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
   const data = await readJson<{
@@ -353,7 +353,7 @@ export async function portalSendAuthMethodOtp(
   sessionToken: string,
   preferredMethod: 'email_otp' | 'sms_otp'
 ) {
-  const res = await fetch(apiUrl('/api/portal/me/auth-method/send-otp'), {
+  const res = await apiFetch('/api/portal/me/auth-method/send-otp', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -382,7 +382,7 @@ export async function portalConfirmAuthMethod(
     code: string;
   }
 ) {
-  const res = await fetch(apiUrl('/api/portal/me/auth-method/confirm'), {
+  const res = await apiFetch('/api/portal/me/auth-method/confirm', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -401,7 +401,7 @@ export async function portalConfirmAuthMethod(
 }
 
 export async function portalRequestVerificationChange(sessionToken: string) {
-  const res = await fetch(apiUrl('/api/portal/me/verification-change-request'), {
+  const res = await apiFetch('/api/portal/me/verification-change-request', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -427,7 +427,7 @@ export async function portalSearchItems(
 ) {
   const params = new URLSearchParams({ series, q });
   if (all) params.set('all', 'true');
-  const res = await fetch(apiUrl(`/api/portal/items?${params.toString()}`), {
+  const res = await apiFetch(`/api/portal/items?${params.toString()}`, {
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
   const data = await readJson<{
@@ -440,7 +440,7 @@ export async function portalSearchItems(
 }
 
 export async function portalFetchOrders(sessionToken: string) {
-  const res = await fetch(apiUrl('/api/portal/orders'), {
+  const res = await apiFetch('/api/portal/orders', {
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
   const data = await readJson<{
@@ -453,7 +453,7 @@ export async function portalFetchOrders(sessionToken: string) {
 }
 
 export async function portalDeleteTestOrderFromPortal(sessionToken: string, orderRef: string) {
-  const res = await fetch(apiUrl(`/api/portal/orders/${encodeURIComponent(orderRef)}`), {
+  const res = await apiFetch(`/api/portal/orders/${encodeURIComponent(orderRef)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
@@ -472,7 +472,7 @@ export async function portalSubmitOrder(
     deliveryDate?: string;
   }
 ) {
-  const res = await fetch(apiUrl('/api/portal/orders'), {
+  const res = await apiFetch('/api/portal/orders', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -486,7 +486,7 @@ export async function portalSubmitOrder(
 }
 
 export async function portalFetchNotifications(sessionToken: string) {
-  const res = await fetch(apiUrl('/api/portal/notifications'), {
+  const res = await apiFetch('/api/portal/notifications', {
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
   const data = await readJson<{ notifications: PortalNotification[] }>(res);
@@ -495,14 +495,14 @@ export async function portalFetchNotifications(sessionToken: string) {
 }
 
 export async function portalMarkNotificationRead(sessionToken: string, id: string) {
-  await fetch(apiUrl(`/api/portal/notifications/${encodeURIComponent(id)}/read`), {
+  await apiFetch(`/api/portal/notifications/${encodeURIComponent(id)}/read`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
 }
 
 export async function portalMarkAllNotificationsRead(sessionToken: string) {
-  await fetch(apiUrl('/api/portal/notifications/read-all'), {
+  await apiFetch('/api/portal/notifications/read-all', {
     method: 'POST',
     headers: { Authorization: `Bearer ${sessionToken}` },
   });
@@ -522,7 +522,7 @@ export async function portalSyncMasters(
     mode?: 'merge' | 'replace';
   }
 ) {
-  const res = await fetch(apiUrl('/api/portal/sync-masters'), {
+  const res = await apiFetch('/api/portal/sync-masters', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -586,7 +586,7 @@ export async function portalSyncMasters(
 }
 
 export async function portalFetchInternalOverview(idToken: string): Promise<PortalInternalOverview> {
-  const res = await fetch(apiUrl('/api/portal/internal/overview'), {
+  const res = await apiFetch('/api/portal/internal/overview', {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   const data = await readJson<PortalInternalOverview>(res);
@@ -616,8 +616,8 @@ export async function portalUpdateCustomerStatus(
     assignedAsmEmail?: string;
   }
 ) {
-  const res = await fetch(
-    apiUrl(`/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/status`),
+  const res = await apiFetch(
+    `/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/status`,
     {
       method: 'PATCH',
       headers: {
@@ -643,7 +643,7 @@ export async function portalUpdateOrderStatus(
     internalOrderId?: string;
   }
 ) {
-  const res = await fetch(apiUrl(`/api/portal/internal/orders/${encodeURIComponent(orderRef)}/status`), {
+  const res = await apiFetch(`/api/portal/internal/orders/${encodeURIComponent(orderRef)}/status`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -657,14 +657,14 @@ export async function portalUpdateOrderStatus(
 }
 
 export async function portalMarkInternalNotifRead(idToken: string, id: string) {
-  await fetch(apiUrl(`/api/portal/internal/notifications/${encodeURIComponent(id)}/read`), {
+  await apiFetch(`/api/portal/internal/notifications/${encodeURIComponent(id)}/read`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${idToken}` },
   });
 }
 
 export async function portalMarkAllInternalNotifsRead(idToken: string) {
-  await fetch(apiUrl('/api/portal/internal/notifications/read-all'), {
+  await apiFetch('/api/portal/internal/notifications/read-all', {
     method: 'POST',
     headers: { Authorization: `Bearer ${idToken}` },
   });
@@ -674,7 +674,7 @@ export async function portalUpdateSettings(
   idToken: string,
   payload: Partial<PortalSecuritySettings>
 ) {
-  const res = await fetch(apiUrl('/api/portal/internal/settings'), {
+  const res = await apiFetch('/api/portal/internal/settings', {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -692,8 +692,8 @@ export async function portalGenerateActivationLink(
   customerAccountId: string,
   payload: { expiresInHours: number; baseUrl: string }
 ) {
-  const res = await fetch(
-    apiUrl(`/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/activation-link`),
+  const res = await apiFetch(
+    `/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/activation-link`,
     {
       method: 'POST',
       headers: {
@@ -721,8 +721,8 @@ export async function portalFetchCustomerProfile(
   idToken: string,
   customerAccountId: string
 ) {
-  const res = await fetch(
-    apiUrl(`/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/profile`),
+  const res = await apiFetch(
+    `/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/profile`,
     {
       headers: { Authorization: `Bearer ${idToken}` },
     }
@@ -740,8 +740,8 @@ export async function portalRevealTempPassword(
   idToken: string,
   customerAccountId: string
 ) {
-  const res = await fetch(
-    apiUrl(`/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/temp-password`),
+  const res = await apiFetch(
+    `/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/temp-password`,
     {
       headers: { Authorization: `Bearer ${idToken}` },
     }
@@ -766,8 +766,8 @@ export async function portalUpdateVerificationSource(
     email: string;
   }
 ) {
-  const res = await fetch(
-    apiUrl(`/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/verification-source`),
+  const res = await apiFetch(
+    `/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/verification-source`,
     {
       method: 'PATCH',
       headers: {
@@ -790,7 +790,7 @@ export async function portalStartTestMode(
   customerCode: string,
   previousCustomerCode?: string
 ) {
-  const res = await fetch(apiUrl('/api/portal/internal/test-mode/start'), {
+  const res = await apiFetch('/api/portal/internal/test-mode/start', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -815,7 +815,7 @@ export async function portalStartTestMode(
 }
 
 export async function portalFetchTestOrders(idToken: string) {
-  const res = await fetch(apiUrl('/api/portal/internal/test-orders'), {
+  const res = await apiFetch('/api/portal/internal/test-orders', {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   const data = await readJson<{ testOrders: CustomerPortalOrder[] }>(res);
@@ -824,7 +824,7 @@ export async function portalFetchTestOrders(idToken: string) {
 }
 
 export async function portalDeleteTestOrder(idToken: string, orderRef: string) {
-  const res = await fetch(apiUrl(`/api/portal/internal/test-orders/${encodeURIComponent(orderRef)}`), {
+  const res = await apiFetch(`/api/portal/internal/test-orders/${encodeURIComponent(orderRef)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${idToken}` },
   });
@@ -837,8 +837,8 @@ export async function portalRevealCustomerPassword(
   idToken: string,
   customerAccountId: string
 ) {
-  const res = await fetch(
-    apiUrl(`/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/password`),
+  const res = await apiFetch(
+    `/api/portal/internal/customers/${encodeURIComponent(customerAccountId)}/password`,
     {
       headers: { Authorization: `Bearer ${idToken}` },
     }

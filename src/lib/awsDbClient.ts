@@ -1,4 +1,9 @@
-import { apiUrl, ApiBackendUnreachableError, parseApiJson } from './apiUrl.ts';
+import {
+  apiUrl,
+  ApiBackendUnreachableError,
+  createBackendUnreachableError,
+  parseApiJson,
+} from './apiUrl.ts';
 import { getActiveBearerToken } from './awsAuthClient.ts';
 
 export type DocumentData = Record<string, any>;
@@ -212,14 +217,17 @@ async function dbPost<T>(endpoint: string, body: Record<string, unknown>): Promi
       if (err instanceof ApiBackendUnreachableError) {
         throw err;
       }
-      if (err instanceof TypeError && attempt + 1 < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-        continue;
+      if (err instanceof TypeError) {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+          continue;
+        }
+        throw createBackendUnreachableError(apiUrl(endpoint), err.message);
       }
       throw err;
     }
   }
-  throw new Error('Database request failed after retries.');
+  throw createBackendUnreachableError(apiUrl(endpoint), 'Database request failed after retries');
 }
 
 const snapshotRefreshListeners = new Set<() => void>();

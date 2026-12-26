@@ -19,7 +19,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { apiUrl } from '../lib/apiUrl';
+import { apiFetch } from '../lib/apiUrl';
 import { getActiveBearerToken } from '../lib/awsAuthClient';
 import { recordAuditLog, recordAuditLogsBatch } from '../lib/audit';
 import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
@@ -112,7 +112,7 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
     try {
       const token = await getActiveBearerToken();
       if (!token) throw new Error('Authentication session required.');
-      const res = await fetch(apiUrl('/api/admin/export-bundle.zip'), {
+      const res = await apiFetch('/api/admin/export-bundle.zip', {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {

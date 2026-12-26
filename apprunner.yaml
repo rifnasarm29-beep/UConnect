@@ -22,3 +22,5 @@ run:
       value: "767274018938"
     - name: AWS_REGION
       value: "ap-south-1"
+    - name: ALLOWED_ORIGINS
+      value: "https://uconnect.amplify.app"

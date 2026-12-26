@@ -1,4 +1,4 @@
-import { apiUrl, parseApiJson } from './apiUrl.ts';
+import { apiFetch, parseApiJson } from './apiUrl.ts';
 
 export interface User {
   uid: string;
@@ -99,7 +99,7 @@ export async function getActiveBearerToken(): Promise<string | null> {
 }
 
 export async function fetchAwsAuthStatus(): Promise<AwsAuthStatus> {
-  const res = await fetch(apiUrl('/api/auth/status'));
+  const res = await apiFetch('/api/auth/status');
   const data = await parseApiJson<AwsAuthStatus>(res, '/api/auth/status');
   if (!res.ok || !('superAdminEmail' in data)) {
     throw new Error(data.error || 'AWS authentication backend (/api/auth/status) is unreachable.');
@@ -108,7 +108,7 @@ export async function fetchAwsAuthStatus(): Promise<AwsAuthStatus> {
 }
 
 export async function signInWithAwsPassword(email: string, password: string): Promise<User> {
-  const res = await fetch(apiUrl('/api/auth/login'), {
+  const res = await apiFetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
@@ -129,7 +129,7 @@ export async function registerWithAwsPassword(params: {
   password: string;
   displayName?: string;
 }): Promise<User> {
-  const res = await fetch(apiUrl('/api/auth/register'), {
+  const res = await apiFetch('/api/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -150,7 +150,7 @@ export async function claimSuperAdminWithAwsPassword(params: {
   password: string;
   displayName?: string;
 }): Promise<User> {
-  const res = await fetch(apiUrl('/api/auth/claim-super-admin'), {
+  const res = await apiFetch('/api/auth/claim-super-admin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -171,7 +171,7 @@ export async function requestAwsPasswordReset(email: string): Promise<{
   challengeToken: string;
   expiresInSeconds: number;
 }> {
-  const res = await fetch(apiUrl('/api/auth/password-reset/request'), {
+  const res = await apiFetch('/api/auth/password-reset/request', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email }),
@@ -198,7 +198,7 @@ export async function confirmAwsPasswordReset(params: {
   challengeToken?: string;
   recoveryKey?: string;
 }): Promise<User> {
-  const res = await fetch(apiUrl('/api/auth/password-reset/confirm'), {
+  const res = await apiFetch('/api/auth/password-reset/confirm', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
