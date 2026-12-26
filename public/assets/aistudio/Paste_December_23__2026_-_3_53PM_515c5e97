@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customer Onboarding</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f1f4f9; color: #172033; font-size: 14px; line-height: 1.45; }
+  header { background: #16213a; color: #fff; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: #4f7cff; display: grid; place-items: center; font-size: 13px; }
+  .roles { display: flex; gap: 4px; background: #0e1830; border-radius: 9px; padding: 3px; }
+  .rolebtn { background: transparent; border: 0; color: #aeb9d0; padding: 6px 12px; border-radius: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .rolebtn.active { background: #4f7cff; color: #fff; }
+  main { max-width: 1060px; margin: 22px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #e1e7f0; border-radius: 14px; padding: 22px; box-shadow: 0 1px 3px rgba(16, 24, 40, .05); }
+  h2 { margin: 0 0 4px; font-size: 19px; letter-spacing: -.2px; }
+  .sub { color: #5d6880; margin: 0 0 16px; font-size: 13.5px; }
+  .muted { color: #98a2b3; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  button { font: inherit; cursor: pointer; }
+  .btn { background: #3b6ef6; color: #fff; border: 0; border-radius: 9px; padding: 10px 18px; font-weight: 600; font-size: 14px; }
+  .btn:hover { background: #2f5ee0; }
+  .btn.ghost { background: #fff; color: #2b3550; border: 1px solid #d4dbe8; }
+  .btn.ghost:hover { background: #f4f6fb; }
+  .btn.small { padding: 7px 12px; font-size: 12.5px; border-radius: 8px; }
+  .linkbtn { background: none; border: 0; color: #3b6ef6; font-size: 13px; padding: 4px 0; font-weight: 600; }
+  .linkbtn:hover { text-decoration: underline; }
+  input[type=text], input[type=tel], input[type=email], input[type=password] { width: 100%; border: 1px solid #cfd7e6; border-radius: 9px; padding: 10px 12px; font: inherit; font-size: 14px; background: #fff; color: #172033; outline: none; }
+  input:focus { border-color: #3b6ef6; box-shadow: 0 0 0 3px rgba(59, 110, 246, .15); }
+  .field { margin-bottom: 14px; }
+  .field > label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+  .error { color: #d92d20; font-size: 13px; margin: 0 0 10px; min-height: 1.2em; }
+
+  .table-wrap { overflow-x: auto; border: 1px solid #e6ebf3; border-radius: 10px; margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; min-width: 900px; }
+  th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; color: #667085; background: #f8fafc; padding: 10px 12px; border-bottom: 1px solid #e6ebf3; white-space: nowrap; }
+  td { padding: 11px 12px; border-bottom: 1px solid #eef1f6; vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  td.name { font-weight: 600; }
+  .badge { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 99px; white-space: nowrap; }
+  .badge.new { background: #f2f4f7; color: #475467; }
+  .badge.invited { background: #fff4e5; color: #b54708; }
+  .badge.verified { background: #eaf2ff; color: #1d4ed8; }
+  .badge.active { background: #e7f6ec; color: #087443; }
+  .linkrow { display: flex; gap: 6px; align-items: center; }
+  input.link { border: 1px solid #d4dbe8; border-radius: 7px; padding: 7px 9px; font-size: 12px; background: #f8fafc; color: #475467; flex: 1; min-width: 0; }
+  .pwd { font-family: ui-monospace, Consolas, monospace; background: #f4f6fb; padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+  .dots { letter-spacing: 2px; color: #667085; }
+  .foot-note { color: #8a94a6; font-size: 12px; margin: 14px 0 0; }
+
+  .profile-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin: 10px 0 4px; flex-wrap: wrap; }
+  .head-badges { display: flex; gap: 6px; flex-wrap: wrap; }
+  .banner { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 12px 0 0; }
+  .banner.warn { background: #fff4e5; border: 1px solid #f5d9a8; color: #8a4b08; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  .box { border: 1px solid #e6ebf3; border-radius: 11px; padding: 14px; margin-top: 14px; }
+  .grid2 .box { margin-top: 0; }
+  .box h3 { margin: 0 0 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: #667085; }
+  .kv { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px dashed #eef1f6; }
+  .kv:last-of-type { border-bottom: 0; }
+  .kv .label { color: #667085; font-size: 13px; }
+  .kv .val { font-weight: 600; font-size: 13.5px; text-align: right; word-break: break-word; }
+  .kv .val .muted { font-weight: 400; }
+  .hint { color: #8a94a6; font-size: 12px; margin: 8px 0 0; }
+  .lock { background: #f6f7fa; border: 1px dashed #cfd7e6; border-radius: 10px; padding: 12px 14px; color: #667085; font-size: 13px; margin-top: 10px; }
+  .methods { display: grid; gap: 8px; }
+  .method { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #d9e0ec; border-radius: 10px; padding: 10px 12px; cursor: pointer; font-weight: 400; margin: 0; }
+  .method:has(input:checked) { border-color: #3b6ef6; background: #f3f7ff; }
+  .method input { margin: 3px 0 0; accent-color: #3b6ef6; }
+  .method strong { display: block; font-size: 13.5px; }
+  .method small { color: #667085; font-size: 12px; }
+
+  .wizard { max-width: 560px; margin: 0 auto; }
+  .steps { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+  .step { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: #8a94a6; font-weight: 600; }
+  .step span { width: 22px; height: 22px; border-radius: 50%; background: #e9edf4; display: grid; place-items: center; font-size: 11.5px; color: #667085; }
+  .step.active { color: #1d4ed8; }
+  .step.active span { background: #3b6ef6; color: #fff; }
+  .step.done { color: #087443; }
+  .step.done span { background: #1f9d55; color: #fff; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .demo-note { margin-top: 18px; background: #fff8e6; border: 1px dashed #e8c46b; border-radius: 9px; padding: 10px 12px; font-size: 12.5px; color: #7a5b12; }
+  .demo-note strong { font-family: ui-monospace, Consolas, monospace; font-size: 15px; letter-spacing: 2px; }
+  .done-icon { width: 44px; height: 44px; border-radius: 50%; background: #e7f6ec; color: #0f8a4e; display: grid; place-items: center; font-size: 22px; font-weight: 700; margin-bottom: 10px; }
+  .summary { list-style: none; padding: 0; margin: 0 0 18px; border: 1px solid #e6ebf3; border-radius: 10px; overflow: hidden; }
+  .summary li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid #eef1f6; font-size: 13.5px; }
+  .summary li:last-child { border-bottom: 0; }
+  .summary span { color: #667085; }
+
+  .overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, .55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .overlay[hidden] { display: none; }
+  .modal { background: #fff; border-radius: 14px; width: 100%; max-width: 420px; padding: 22px; box-shadow: 0 20px 50px rgba(15, 23, 42, .3); }
+  .modal-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; }
+  .modal-icon { width: 38px; height: 38px; border-radius: 10px; background: #eaf2ff; display: grid; place-items: center; font-size: 18px; flex: none; }
+  .modal .field > label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #172033; color: #fff; padding: 10px 16px; border-radius: 9px; font-size: 13px; box-shadow: 0 8px 24px rgba(15, 23, 42, .25); z-index: 60; }
+  .toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo">CM</div>Customer master &middot; one-time onboarding</div>
+  <div class="roles" role="group" aria-label="Role">
+    <button class="rolebtn" data-role="master" type="button">Master user</button>
+    <button class="rolebtn active" data-role="super" type="button">Super user</button>
+    <button class="rolebtn" data-role="customer" type="button">Customer</button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ ADMIN: CUSTOMER MASTER LIST ============ -->
+  <section id="adminView" hidden>
+    <div class="card">
+      <h2>Customer master</h2>
+      <p class="sub">Open a customer profile to see the one-time link, temporary password and verification details. Only the super user can change the verification source.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Name</th>
+              <th>Contact number</th>
+              <th>Email</th>
+              <th>2-step method</th>
+              <th>Status</th>
+              <th>Change request</th>
+              <th>Profile</th>
+            </tr>
+          </thead>
+          <tbody id="custBody"></tbody>
+        </table>
+      </div>
+      <p class="foot-note">Demo note: data stays in this browser (localStorage). Passwords are stored and shown as plain text, as you asked. In production, hash the password and connect a real SMS or email service.</p>
+    </div>
+  </section>
+
+  <!-- ============ ADMIN: CUSTOMER PROFILE ============ -->
+  <section id="profileView" hidden>
+    <div class="card">
+      <button id="btnProfBack" class="linkbtn" type="button">&larr; Back to customer master</button>
+      <div class="profile-head">
+        <div>
+          <h2 id="profName"></h2>
+          <div class="mono muted" id="profId"></div>
+        </div>
+        <div class="head-badges">
+          <span class="badge" id="profStatus"></span>
+          <span class="badge invited" id="profReqTag" hidden>Change requested</span>
+        </div>
+      </div>
+      <div id="reqBanner" class="banner warn" hidden></div>
+
+      <div class="grid2">
+        <div class="box">
+          <h3>One-time link</h3>
+          <div id="profLinkBox"></div>
+          <button id="btnProfNewLink" class="btn small" type="button" style="margin-top:10px">Create one-time link</button>
+        </div>
+        <div class="box">
+          <h3>Passwords</h3>
+          <div class="kv"><span class="label">Temporary password</span><span class="val" id="profTempPwd"></span></div>
+          <div class="kv"><span class="label">Current password</span><span class="val" id="profPwd"></span></div>
+          <p class="hint">The temporary password is made when the link is created. The customer replaces it during onboarding.</p>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>Contact details</h3>
+        <div class="kv"><span class="label">Contact number</span><span class="val" id="profPhone"></span></div>
+        <div class="kv"><span class="label">Email address</span><span class="val" id="profEmail"></span></div>
+      </div>
+
+      <div class="box">
+        <h3>Two-step verification</h3>
+        <div class="kv"><span class="label">Verification way</span><span class="val" id="profWay"></span></div>
+        <div class="kv"><span class="label">Verification source details</span><span class="val" id="profSource"></span></div>
+        <p class="hint" id="profChanged" hidden></p>
+
+        <p class="hint" id="verifyNote" hidden></p>
+        <div class="lock" id="verifyLock" hidden></div>
+
+        <div id="verifyForm" hidden style="margin-top:14px">
+          <div class="field">
+            <label>New verification method</label>
+            <div class="methods">
+              <label class="method">
+                <input type="radio" name="verMethod" value="phone">
+                <div><strong>Contact number</strong><small>The code goes by SMS to the contact number.</small></div>
+              </label>
+              <label class="method">
+                <input type="radio" name="verMethod" value="email">
+                <div><strong>Email</strong><small>The code goes by email to the email address.</small></div>
+              </label>
+            </div>
+          </div>
+          <div class="field">
+            <label for="verPhone">Contact number</label>
+            <input id="verPhone" type="tel" placeholder="+971 50 123 4567">
+          </div>
+          <div class="field">
+            <label for="verEmail">Email address</label>
+            <input id="verEmail" type="email" placeholder="name@example.com">
+          </div>
+          <p id="verifyError" class="error"></p>
+          <button id="btnSaveVerify" class="btn" type="button">Save verification details</button>
+          <p class="hint">Only the super user can see and use this form.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ CUSTOMER: SIGN IN AND ACCOUNT ============ -->
+  <section id="portalView" hidden>
+    <div class="card wizard">
+      <div id="portalLogin">
+        <h2>Customer sign in</h2>
+        <p class="sub">Sign in with your customer ID and password to see your verification details or ask for a change.</p>
+        <div class="field">
+          <label for="inpLoginId">Customer ID</label>
+          <input id="inpLoginId" type="text" placeholder="C-1001" autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="inpLoginPw">Password</label>
+          <input id="inpLoginPw" type="password" placeholder="Your password" autocomplete="current-password">
+        </div>
+        <p id="loginError" class="error"></p>
+        <button id="btnLogin" class="btn" type="button">Sign in</button>
+      </div>
+
+      <div id="portalHome" hidden>
+        <div class="profile-head">
+          <div>
+            <h2 id="portalName"></h2>
+            <div class="mono muted" id="portalId"></div>
+          </div>
+          <button id="btnSignOut" class="btn small ghost" type="button">Sign out</button>
+        </div>
+        <div class="box">
+          <h3>Your account</h3>
+          <div class="kv"><span class="label">Contact number</span><span class="val" id="portalPhone"></span></div>
+          <div class="kv"><span class="label">Email address</span><span class="val" id="portalEmail"></span></div>
+          <div class="kv"><span class="label">Two-step verification</span><span class="val" id="portalWay"></span></div>
+          <div class="kv"><span class="label">Verification source details</span><span class="val" id="portalSource"></span></div>
+        </div>
+        <div class="box">
+          <h3>Change your verification details</h3>
+          <p class="hint" style="margin:0 0 10px">If your verification email or contact number is wrong or you forgot it, send a request. Only the super user can change it.</p>
+          <button id="btnRequestChange" class="btn" type="button">Request a change</button>
+          <p id="portalReqState" class="hint" hidden></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ CUSTOMER: ONBOARDING WIZARD (ONE-TIME LINK) ============ -->
+  <section id="wizardView" hidden>
+    <div class="card wizard">
+      <div id="wizBlocked" hidden>
+        <h2 id="blockedTitle">Link not valid</h2>
+        <p class="sub" id="blockedText"></p>
+        <button id="btnBlockedBack" class="btn ghost" type="button">Back</button>
+      </div>
+
+      <div id="wizFlow">
+        <div class="steps">
+          <div class="step" data-step="1"><span>1</span> Profile</div>
+          <div class="step" data-step="2"><span>2</span> Two-step verification</div>
+          <div class="step" data-step="3"><span>3</span> Password</div>
+        </div>
+
+        <div id="stepProfile">
+          <h2>Edit your profile</h2>
+          <p class="sub">Your record has no contact details yet. Add them and choose how you want the two-step verification code.</p>
+          <div class="field">
+            <label for="inpPhone">Contact number</label>
+            <input id="inpPhone" type="tel" placeholder="+971 50 123 4567" autocomplete="tel">
+          </div>
+          <div class="field">
+            <label for="inpEmail">Email address</label>
+            <input id="inpEmail" type="email" placeholder="name@example.com" autocomplete="email">
+          </div>
+          <div class="field">
+            <label>Two-step verification method</label>
+            <div class="methods">
+              <label class="method">
+                <input type="radio" name="verifyMethod" value="phone" checked>
+                <div><strong>Contact number</strong><small>Get the code by SMS on your contact number.</small></div>
+              </label>
+              <label class="method">
+                <input type="radio" name="verifyMethod" value="email">
+                <div><strong>Email</strong><small>Get the code by email at your email address.</small></div>
+              </label>
+            </div>
+          </div>
+          <p id="profileError" class="error"></p>
+          <button id="btnProfileNext" class="btn" type="button">Continue</button>
+        </div>
+
+        <div id="stepVerify" hidden>
+          <h2>Two-step verification</h2>
+          <p class="sub">We sent a 6-digit code to your <strong id="otpChannelName">contact number</strong> <strong id="otpDest"></strong>.</p>
+          <div class="field">
+            <label for="inpOtp">Verification code</label>
+            <input id="inpOtp" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" autocomplete="one-time-code">
+          </div>
+          <p id="otpError" class="error"></p>
+          <div class="row">
+            <button id="btnVerify" class="btn" type="button">Verify</button>
+            <button id="btnResend" class="btn ghost" type="button">Send a new code</button>
+          </div>
+          <div class="demo-note">Demo only: no SMS or email service is connected. Your code is <strong id="demoCode"></strong>.</div>
+        </div>
+
+        <div id="wizDone" hidden>
+          <div class="done-icon">&#10003;</div>
+          <h2>Your account is ready</h2>
+          <p class="sub">Your password is saved. This one-time link can no longer be used.</p>
+          <ul class="summary">
+            <li><span>Contact number</span><strong id="sumPhone"></strong></li>
+            <li><span>Email address</span><strong id="sumEmail"></strong></li>
+            <li><span>Two-step verification</span><strong id="sumMethod"></strong></li>
+          </ul>
+          <button id="btnBackAdmin" class="btn ghost" type="button">Back to customer master</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ PASSWORD WINDOW ============ -->
+<div id="pwModal" class="overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pwTitle">
+    <div class="modal-head">
+      <span class="modal-icon">&#128274;</span>
+      <div>
+        <h2 id="pwTitle">Set up your password</h2>
+        <p class="sub" style="margin-bottom:0">Two-step verification is done. Create a simple password for your account.</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="inpPassword">Password</label>
+      <input id="inpPassword" type="password" placeholder="At least 6 characters" autocomplete="new-password">
+    </div>
+    <p id="pwError" class="error"></p>
+    <button id="btnSavePassword" class="btn" type="button" style="width:100%">Save password</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var KEY = 'customer_onboarding_v1';
+  var LINK_TTL = 24 * 60 * 60 * 1000; // one-time link is valid for 24 hours
+  var OTP_TTL = 5 * 60 * 1000;        // code is valid for 5 minutes
+
+  var SEED = [
+    { id: 'C-1001', name: 'Amina Yusuf' },
+    { id: 'C-1002', name: 'Omar Farouk' },
+    { id: 'C-1003', name: 'Lina Haddad' }
+  ];
+
+  var ROLE_LABEL = { master: 'Master user', super: 'Super user', customer: 'Customer' };
+  var STATUS = {
+    'new': 'No contact details',
+    invited: 'Link sent',
+    verified: 'Password pending',
+    active: 'Active'
+  };
+
+  var role = 'super';
+  var customers = load();
+  var wiz = { customerId: null };
+  var profileId = null;
+  var portal = { customerId: null };
+  var revealed = {};
+
+  function $(sel) { return document.querySelector(sel); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  function fmtDate(ts) {
+    return ts ? new Date(ts).toLocaleString() : '';
+  }
+
+  function blankRecord(s) {
+    return {
+      id: s.id, name: s.name, phone: '', email: '', verifyMethod: '',
+      tempPassword: '', password: '', passwordChangedAt: 0,
+      status: 'new', token: null, tokenExp: 0, lastLink: '',
+      otp: null, otpExp: 0,
+      verifyChangedBy: '', verifyChangedAt: 0,
+      changeRequested: false, changeRequestedAt: 0
+    };
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        if (Array.isArray(saved)) {
+          return saved.map(function (c) {
+            var base = blankRecord({ id: c.id, name: c.name });
+            for (var k in c) if (Object.prototype.hasOwnProperty.call(c, k)) base[k] = c[k];
+            return base;
+          });
+        }
+      }
+    } catch (e) { /* ignore bad data */ }
+    var list = SEED.map(blankRecord);
+    save(list);
+    return list;
+  }
+
+  function save(list) {
+    localStorage.setItem(KEY, JSON.stringify(list));
+  }
+
+  function byId(id) {
+    for (var i = 0; i < customers.length; i++) {
+      if (customers[i].id === id) return customers[i];
+    }
+    return null;
+  }
+  function curCustomer() { return byId(wiz.customerId); }
+
+  function randToken() {
+    return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  }
+  function makeTempPw() {
+    return 'Tmp-' + Math.floor(1000 + Math.random() * 9000);
+  }
+  function linkFor(c) {
+    return location.href.split('#')[0] + '#invite=' + c.token;
+  }
+  function hasValidLink(c) {
+    return !!(c.token && Date.now() <= c.tokenExp && c.status !== 'active');
+  }
+  function getInviteToken() {
+    var m = location.hash.match(/^#invite=([A-Za-z0-9_-]+)$/);
+    return m ? m[1] : null;
+  }
+
+  function cleanPhone(v) { return v.replace(/[^\d+]/g, ''); }
+  function validPhone(p) { return /^\+?\d{7,15}$/.test(p); }
+  function validEmail(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e); }
+
+  function maskPhone(p) {
+    var d = p.replace(/\D/g, '');
+    return d.length <= 3 ? '\u2022\u2022\u2022' : '\u2022\u2022\u2022\u2022\u2022\u2022 ' + d.slice(-3);
+  }
+  function maskEmail(e) {
+    var parts = e.split('@');
+    var user = parts[0] || '';
+    return (user.length <= 2 ? user.slice(0, 1) : user.slice(0, 2)) + '\u2022\u2022\u2022@' + parts[1];
+  }
+
+  function wayLabel(c) {
+    return c.verifyMethod === 'email' ? 'Email' : (c.verifyMethod === 'phone' ? 'Contact number' : '');
+  }
+  function sourceValue(c) {
+    return c.verifyMethod === 'email' ? c.email : (c.verifyMethod === 'phone' ? c.phone : '');
+  }
+
+  /* ---------- toast ---------- */
+  var toastTimer = null;
+  function toast(msg) {
+    var el = $('#toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.hidden = true; }, 2600);
+  }
+
+  /* ============ ROUTING ============ */
+  function hideAll() {
+    $('#adminView').hidden = true;
+    $('#profileView').hidden = true;
+    $('#portalView').hidden = true;
+    $('#wizardView').hidden = true;
+  }
+
+  function render() {
+    hideAll();
+
+    var token = getInviteToken();
+    if (token) { openWizard(token); return; }
+
+    if (role === 'customer') {
+      showPortal();
+      return;
+    }
+
+    var m = location.hash.match(/^#customer=(.+)$/);
+    if (m) {
+      var c = byId(decodeURIComponent(m[1]));
+      if (c) {
+        $('#profileView').hidden = false;
+        showProfile(c);
+        return;
+      }
+    }
+
+    $('#adminView').hidden = false;
+    renderTable();
+  }
+
+  /* ============ ROLES ============ */
+  function setRole(r) {
+    role = r;
+    var btns = document.querySelectorAll('.rolebtn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('active', btns[i].getAttribute('data-role') === r);
+    }
+    if (r === 'customer') {
+      portal.customerId = null;
+      if (location.hash === '#portal') render();
+      else location.hash = 'portal';
+    } else if (location.hash === '#portal') {
+      location.hash = 'admin';
+    } else {
+      render();
+    }
+  }
+
+  /* ============ ADMIN: TABLE ============ */
+  function sendLink(c) {
+    c.token = randToken();
+    c.tokenExp = Date.now() + LINK_TTL;
+    c.otp = null;
+    c.otpExp = 0;
+    c.lastLink = linkFor(c);
+    if (!c.password) c.tempPassword = makeTempPw();
+    if (c.status === 'new') c.status = 'invited';
+    save(customers);
+    return c;
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) { /* ignore */ }
+    ta.remove();
+  }
+
+  function copyLink(c) {
+    var link = linkFor(c);
+    function done() { toast('Link copied. Send it to ' + c.name + '.'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, function () { fallbackCopy(link); done(); });
+    } else {
+      fallbackCopy(link);
+      done();
+    }
+  }
+
+  function renderTable() {
+    var tbody = $('#custBody');
+    tbody.innerHTML = customers.map(function (c) {
+      var method = wayLabel(c)
+        ? esc(wayLabel(c))
+        : '<span class="muted">&mdash;</span>';
+      return '<tr data-id="' + esc(c.id) + '">' +
+        '<td class="mono">' + esc(c.id) + '</td>' +
+        '<td class="name">' + esc(c.name) + '</td>' +
+        '<td>' + (c.phone ? esc(c.phone) : '<span class="muted">Missing</span>') + '</td>' +
+        '<td>' + (c.email ? esc(c.email) : '<span class="muted">Missing</span>') + '</td>' +
+        '<td>' + method + '</td>' +
+        '<td><span class="badge ' + c.status + '">' + (STATUS[c.status] || c.status) + '</span></td>' +
+        '<td>' + (c.changeRequested ? '<span class="badge invited">Requested</span>' : '<span class="muted">&mdash;</span>') + '</td>' +
+        '<td><button class="btn small ghost" data-act="open" type="button">Open profile</button></td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  $('#custBody').addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-act="open"]');
+    if (!btn) return;
+    var tr = btn.closest('tr');
+    var id = tr.getAttribute('data-id');
+    location.hash = 'customer=' + encodeURIComponent(id);
+  });
+
+  /* ============ ADMIN: CUSTOMER PROFILE ============ */
+  function showProfile(c) {
+    profileId = c.id;
+    $('#verifyError').textContent = '';
+    fillVerifyForm(c);
+    renderProfile();
+  }
+
+  function fillVerifyForm(c) {
+    var method = c.verifyMethod === 'email' ? 'email' : 'phone';
+    var radios = document.querySelectorAll('input[name="verMethod"]');
+    for (var i = 0; i < radios.length; i++) radios[i].checked = (radios[i].value === method);
+    $('#verPhone').value = c.phone || '';
+    $('#verEmail').value = c.email || '';
+  }
+
+  function renderProfile() {
+    var c = byId(profileId);
+    if (!c) { location.hash = 'admin'; return; }
+
+    $('#profName').textContent = c.name;
+    $('#profId').textContent = c.id;
+    var st = $('#profStatus');
+    st.className = 'badge ' + c.status;
+    st.textContent = STATUS[c.status] || c.status;
+    $('#profReqTag').hidden = !c.changeRequested;
+
+    /* change request banner */
+    var banner = $('#reqBanner');
+    if (c.changeRequested) {
+      banner.hidden = false;
+      banner.textContent = c.name + ' asked to change the verification details on ' +
+        fmtDate(c.changeRequestedAt) + '. ' +
+        (role === 'super'
+          ? 'Change the verification source below.'
+          : 'Only the super user can change the verification source.');
+    } else {
+      banner.hidden = true;
+    }
+
+    /* one-time link */
+    var linkBox = $('#profLinkBox');
+    if (hasValidLink(c)) {
+      linkBox.innerHTML =
+        '<div class="linkrow"><input class="link" readonly value="' + esc(linkFor(c)) + '">' +
+        '<button class="btn small" data-act="copy" type="button">Copy</button></div>' +
+        '<p class="hint">Valid until ' + esc(fmtDate(c.tokenExp)) + '. The link stops after the customer sets a password or the time ends.</p>';
+    } else if (c.lastLink) {
+      linkBox.innerHTML =
+        '<input class="link" readonly value="' + esc(c.lastLink) + '" style="width:100%">' +
+        '<p class="hint">' + (c.status === 'active' ? 'Used. The customer completed onboarding.' : 'Used or expired. Create a new link to send again.') + '</p>';
+    } else {
+      linkBox.innerHTML = '<p class="hint" style="margin-top:0">No link created yet.</p>';
+    }
+    var newLinkBtn = $('#btnProfNewLink');
+    newLinkBtn.hidden = (c.status === 'active');
+    newLinkBtn.textContent = c.lastLink ? 'Create new link' : 'Create one-time link';
+
+    /* temporary password */
+    var tp = $('#profTempPwd');
+    if (!c.tempPassword) {
+      tp.innerHTML = '<span class="muted">&mdash;</span>';
+    } else {
+      var showTemp = !!revealed['temp:' + c.id];
+      var state = c.password
+        ? '<span class="badge active">Replaced</span>'
+        : '<span class="badge invited">Active</span>';
+      tp.innerHTML = (showTemp
+          ? '<code class="pwd">' + esc(c.tempPassword) + '</code>'
+          : '<span class="dots">\u2022\u2022\u2022\u2022\u2022\u2022\u2022</span>') +
+        ' <button class="linkbtn" data-act="toggle-temp" type="button">' + (showTemp ? 'Hide' : 'View') + '</button> ' + state;
+    }
+
+    /* current password */
+    var cp = $('#profPwd');
+    if (c.password) {
+      var showPwd = !!revealed['pwd:' + c.id];
+      cp.innerHTML = (showPwd
+          ? '<code class="pwd">' + esc(c.password) + '</code>'
+          : '<span class="dots">\u2022\u2022\u2022\u2022\u2022\u2022\u2022</span>') +
+        ' <button class="linkbtn" data-act="toggle-pwd" type="button">' + (showPwd ? 'Hide' : 'View') + '</button>';
+    } else {
+      cp.innerHTML = '<span class="muted">Not set yet</span>';
+    }
+
+    /* contact details */
+    $('#profPhone').innerHTML = c.phone ? esc(c.phone) : '<span class="muted">Missing</span>';
+    $('#profEmail').innerHTML = c.email ? esc(c.email) : '<span class="muted">Missing</span>';
+
+    /* verification way and source */
+    var way = wayLabel(c), source = sourceValue(c);
+    $('#profWay').innerHTML = way ? esc(way) : '<span class="muted">Not set yet</span>';
+    $('#profSource').innerHTML = source ? esc(source) : '<span class="muted">Not set yet</span>';
+
+    var changed = $('#profChanged');
+    if (c.verifyChangedBy) {
+      changed.hidden = false;
+      changed.textContent = 'Last changed by ' + c.verifyChangedBy + ' on ' + fmtDate(c.verifyChangedAt) + '.';
+    } else {
+      changed.hidden = true;
+    }
+
+    /* change form: super user only */
+    var form = $('#verifyForm'), lock = $('#verifyLock'), note = $('#verifyNote');
+    form.hidden = true;
+    lock.hidden = true;
+    note.hidden = true;
+    if (!way) {
+      note.hidden = false;
+      note.textContent = 'The customer adds the verification details in the onboarding link.';
+    } else if (role === 'super') {
+      form.hidden = false;
+    } else {
+      lock.hidden = false;
+      lock.textContent = 'Only the super user can change the verification source. A customer must send a change request from their account.';
+    }
+  }
+
+  function onSaveVerify() {
+    if (role !== 'super') {
+      toast('Only the super user can change the verification source.');
+      return;
+    }
+    var c = byId(profileId);
+    if (!c) return;
+
+    var phone = cleanPhone($('#verPhone').value.trim());
+    var email = $('#verEmail').value.trim().toLowerCase();
+    var method = 'phone';
+    var radios = document.querySelectorAll('input[name="verMethod"]');
+    for (var i = 0; i < radios.length; i++) if (radios[i].checked) method = radios[i].value;
+
+    var err = $('#verifyError');
+    if (!validPhone(phone)) {
+      err.textContent = 'Enter a valid contact number: 7 to 15 digits, with country code.';
+      return;
+    }
+    if (!validEmail(email)) {
+      err.textContent = 'Enter a valid email address.';
+      return;
+    }
+    err.textContent = '';
+
+    c.phone = phone;
+    c.email = email;
+    c.verifyMethod = method;
+    c.otp = null;
+    c.otpExp = 0;
+    c.verifyChangedBy = ROLE_LABEL[role];
+    c.verifyChangedAt = Date.now();
+    c.changeRequested = false;
+    c.changeRequestedAt = 0;
+    save(customers);
+
+    fillVerifyForm(c);
+    renderProfile();
+    toast('Verification source changed.');
+  }
+
+  $('#profileView').addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    var c = byId(profileId);
+    if (!c) return;
+    var act = btn.getAttribute('data-act');
+    if (act === 'copy') {
+      copyLink(c);
+    } else if (act === 'toggle-temp') {
+      revealed['temp:' + c.id] = !revealed['temp:' + c.id];
+      renderProfile();
+    } else if (act === 'toggle-pwd') {
+      revealed['pwd:' + c.id] = !revealed['pwd:' + c.id];
+      renderProfile();
+    }
+  });
+
+  $('#btnProfBack').addEventListener('click', function () { location.hash = 'admin'; });
+  $('#btnProfNewLink').addEventListener('click', function () {
+    var c = byId(profileId);
+    if (!c || c.status === 'active') return;
+    sendLink(c);
+    renderProfile();
+    toast('One-time link and temporary password created for ' + c.name + '.');
+  });
+  $('#btnSaveVerify').addEventListener('click', onSaveVerify);
+
+  /* ============ CUSTOMER: PORTAL ============ */
+  function showPortal() {
+    $('#portalView').hidden = false;
+    renderPortal();
+  }
+
+  function renderPortal() {
+    var c = portal.customerId ? byId(portal.customerId) : null;
+    $('#portalLogin').hidden = !!c;
+    $('#portalHome').hidden = !c;
+    if (c) {
+      renderPortalHome(c);
+    } else {
+      $('#inpLoginId').value = '';
+      $('#inpLoginPw').value = '';
+      $('#loginError').textContent = '';
+    }
+  }
+
+  function renderPortalHome(c) {
+    $('#portalName').textContent = c.name;
+    $('#portalId').textContent = c.id;
+    $('#portalPhone').innerHTML = c.phone ? esc(c.phone) : '<span class="muted">Not set</span>';
+    $('#portalEmail').innerHTML = c.email ? esc(c.email) : '<span class="muted">Not set</span>';
+    $('#portalWay').innerHTML = wayLabel(c) ? esc(wayLabel(c)) : '<span class="muted">Not set</span>';
+    $('#portalSource').innerHTML = sourceValue(c) ? esc(sourceValue(c)) : '<span class="muted">Not set</span>';
+
+    var btn = $('#btnRequestChange');
+    var state = $('#portalReqState');
+    if (c.changeRequested) {
+      btn.hidden = true;
+      state.hidden = false;
+      state.textContent = 'Your request was sent on ' + fmtDate(c.changeRequestedAt) + '. The super user will review it and change your verification details.';
+    } else {
+      btn.hidden = false;
+      state.hidden = true;
+    }
+  }
+
+  function onLogin() {
+    var id = $('#inpLoginId').value.trim().toUpperCase();
+    var pw = $('#inpLoginPw').value;
+    var c = byId(id);
+    if (!c || !c.password || c.password !== pw) {
+      $('#loginError').textContent = 'Wrong customer ID or password.';
+      return;
+    }
+    $('#loginError').textContent = '';
+    $('#inpLoginPw').value = '';
+    portal.customerId = c.id;
+    renderPortal();
+  }
+
+  function onRequestChange() {
+    var c = portal.customerId ? byId(portal.customerId) : null;
+    if (!c || c.changeRequested) return;
+    c.changeRequested = true;
+    c.changeRequestedAt = Date.now();
+    save(customers);
+    renderPortalHome(c);
+    toast('Request sent to the super user.');
+  }
+
+  $('#btnLogin').addEventListener('click', onLogin);
+  $('#inpLoginPw').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') onLogin();
+  });
+  $('#inpLoginId').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') onLogin();
+  });
+  $('#btnSignOut').addEventListener('click', function () {
+    portal.customerId = null;
+    renderPortal();
+  });
+  $('#btnRequestChange').addEventListener('click', onRequestChange);
+
+  /* ============ CUSTOMER: WIZARD ============ */
+  function updateDots(n) {
+    var dots = document.querySelectorAll('#wizFlow .step');
+    for (var i = 0; i < dots.length; i++) {
+      var stepNo = i + 1;
+      dots[i].classList.toggle('done', stepNo < n);
+      dots[i].classList.toggle('active', stepNo === n);
+    }
+  }
+
+  function showBlocked(title, text) {
+    $('#wizFlow').hidden = true;
+    $('#wizBlocked').hidden = false;
+    $('#blockedTitle').textContent = title;
+    $('#blockedText').textContent = text;
+    $('#btnBlockedBack').textContent = role === 'customer' ? 'Go to sign in' : 'Back to customer master';
+  }
+
+  function openWizard(token) {
+    $('#wizardView').hidden = false;
+
+    var c = null;
+    for (var i = 0; i < customers.length; i++) {
+      if (customers[i].token === token) { c = customers[i]; break; }
+    }
+
+    if (!c) {
+      showBlocked('Link not valid', 'This one-time link is not valid. Ask the super user for a new link.');
+      return;
+    }
+    if (c.status === 'active') {
+      showBlocked('Link already used', 'This one-time link was already used. You can close this window.');
+      return;
+    }
+    if (Date.now() > c.tokenExp) {
+      showBlocked('Link expired', 'This one-time link has expired. Ask the super user for a new link.');
+      return;
+    }
+
+    $('#wizBlocked').hidden = true;
+    $('#wizFlow').hidden = false;
+    wiz.customerId = c.id;
+    showStep(1);
+  }
+
+  function showStep(n) {
+    updateDots(n);
+    $('#wizDone').hidden = true;
+    $('#stepProfile').hidden = (n !== 1);
+    $('#stepVerify').hidden = (n !== 2);
+    if (n === 1) fillProfile();
+    if (n === 2) fillVerify();
+  }
+
+  function fillProfile() {
+    var c = curCustomer();
+    $('#inpPhone').value = c.phone || '';
+    $('#inpEmail').value = c.email || '';
+    var method = c.verifyMethod === 'email' ? 'email' : 'phone';
+    var radios = document.querySelectorAll('input[name="verifyMethod"]');
+    for (var i = 0; i < radios.length; i++) radios[i].checked = (radios[i].value === method);
+    $('#profileError').textContent = '';
+    $('#inpPhone').focus();
+  }
+
+  function onProfileNext() {
+    var c = curCustomer();
+    var phone = cleanPhone($('#inpPhone').value.trim());
+    var email = $('#inpEmail').value.trim().toLowerCase();
+    var err = $('#profileError');
+
+    if (!validPhone(phone)) {
+      err.textContent = 'Enter a valid contact number: 7 to 15 digits, with country code.';
+      return;
+    }
+    if (!validEmail(email)) {
+      err.textContent = 'Enter a valid email address.';
+      return;
+    }
+
+    var method = 'phone';
+    var radios = document.querySelectorAll('input[name="verifyMethod"]');
+    for (var i = 0; i < radios.length; i++) if (radios[i].checked) method = radios[i].value;
+
+    c.phone = phone;
+    c.email = email;
+    c.verifyMethod = method;
+    sendOtp(c);
+    showStep(2);
+  }
+
+  function sendOtp(c) {
+    c.otp = String(Math.floor(100000 + Math.random() * 900000));
+    c.otpExp = Date.now() + OTP_TTL;
+    save(customers);
+    return c.otp;
+  }
+
+  function fillVerify() {
+    var c = curCustomer();
+    var byEmail = c.verifyMethod === 'email';
+    $('#otpChannelName').textContent = byEmail ? 'email' : 'contact number';
+    $('#otpDest').textContent = byEmail ? maskEmail(c.email) : maskPhone(c.phone);
+    $('#demoCode').textContent = c.otp;
+    $('#inpOtp').value = '';
+    $('#otpError').textContent = '';
+    $('#inpOtp').focus();
+  }
+
+  function onVerify() {
+    var c = curCustomer();
+    var code = $('#inpOtp').value.trim();
+    var err = $('#otpError');
+
+    if (!/^\d{6}$/.test(code)) {
+      err.textContent = 'Enter the 6-digit code.';
+      return;
+    }
+    if (!c.otp || Date.now() > c.otpExp) {
+      err.textContent = 'The code has expired. Send a new code.';
+      return;
+    }
+    if (code !== c.otp) {
+      err.textContent = 'The code is wrong. Check it and try again.';
+      return;
+    }
+
+    c.otp = null;
+    c.otpExp = 0;
+    c.status = 'verified';
+    save(customers);
+
+    $('#stepVerify').hidden = true;
+    updateDots(3);
+    openPasswordModal();
+  }
+
+  function onResend() {
+    var c = curCustomer();
+    sendOtp(c);
+    fillVerify();
+    toast('A new code was sent.');
+  }
+
+  /* ---------- password window ---------- */
+  function openPasswordModal() {
+    $('#inpPassword').value = '';
+    $('#pwError').textContent = '';
+    $('#pwModal').hidden = false;
+    setTimeout(function () { $('#inpPassword').focus(); }, 0);
+  }
+
+  function onSavePassword() {
+    var c = curCustomer();
+    var pw = $('#inpPassword').value;
+
+    if (pw.length < 6) {
+      $('#pwError').textContent = 'Use at least 6 characters.';
+      return;
+    }
+
+    c.password = pw;
+    c.passwordChangedAt = Date.now();
+    c.status = 'active';
+    c.token = null;
+    c.tokenExp = 0;
+    c.otp = null;
+    c.otpExp = 0;
+    save(customers);
+
+    $('#pwModal').hidden = true;
+    $('#inpPassword').value = '';
+
+    $('#sumPhone').textContent = c.phone;
+    $('#sumEmail').textContent = c.email;
+    $('#sumMethod').textContent = wayLabel(c);
+    $('#btnBackAdmin').textContent = role === 'customer' ? 'Go to my account' : 'Back to customer master';
+    updateDots(4);
+    $('#wizDone').hidden = false;
+  }
+
+  function leaveWizard() {
+    location.hash = role === 'customer' ? 'portal' : 'admin';
+  }
+
+  /* ============ EVENTS ============ */
+  var roleBtns = document.querySelectorAll('.rolebtn');
+  for (var r = 0; r < roleBtns.length; r++) {
+    roleBtns[r].addEventListener('click', function () {
+      setRole(this.getAttribute('data-role'));
+    });
+  }
+
+  $('#btnProfileNext').addEventListener('click', onProfileNext);
+  $('#btnVerify').addEventListener('click', onVerify);
+  $('#btnResend').addEventListener('click', onResend);
+  $('#btnSavePassword').addEventListener('click', onSavePassword);
+  $('#btnBackAdmin').addEventListener('click', leaveWizard);
+  $('#btnBlockedBack').addEventListener('click', leaveWizard);
+
+  $('#inpOtp').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') onVerify();
+  });
+  $('#inpPassword').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') onSavePassword();
+  });
+  $('#inpEmail').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') onProfileNext();
+  });
+
+  window.addEventListener('hashchange', render);
+
+  render();
+})();
+</script>
+</body>
+</html>

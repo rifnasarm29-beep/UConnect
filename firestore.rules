@@ -1,0 +1,1606 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Identity & Validation Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isEmailVerified() &&
+        request.auth.token.email == 'rifnasarm29@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveVerifiedUser() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        userDoc().accountStatus == 'active' &&
+        userDoc().twoFactorVerified == true;
+    }
+
+    function isSalesAdmin() {
+      return isSuperAdmin() || (
+        isActiveVerifiedUser() &&
+        userDoc().role == 'manager'
+      );
+    }
+
+    function isActiveNonViewer() {
+      return isSuperAdmin() || (
+        isActiveVerifiedUser() &&
+        userDoc().role != 'viewer'
+      );
+    }
+
+    function canAccessSalesOrder() {
+      return isSuperAdmin() || (
+        isActiveVerifiedUser() && (
+          ('canAccessSalesOrder' in userDoc() && userDoc().canAccessSalesOrder == true) ||
+          (!('canAccessSalesOrder' in userDoc()) && userDoc().role in ['manager', 'asm', 'operator'])
+        )
+      );
+    }
+
+    function canManageCustomerMaster() {
+      return isSuperAdmin() || (
+        isActiveVerifiedUser() && (
+          ('canEditCustomerMaster' in userDoc() && userDoc().canEditCustomerMaster == true) ||
+          (!('canEditCustomerMaster' in userDoc()) && userDoc().role == 'master_user')
+        )
+      );
+    }
+
+    function canManageItemMaster() {
+      return isSuperAdmin() || (
+        isActiveVerifiedUser() && (
+          ('canEditItemMaster' in userDoc() && userDoc().canEditItemMaster == true) ||
+          (!('canEditItemMaster' in userDoc()) && userDoc().role == 'master_user')
+        )
+      );
+    }
+
+    function canManageStock() {
+      return isSuperAdmin() || (
+        isActiveVerifiedUser() && (
+          ('canManageStock' in userDoc() && userDoc().canManageStock == true) ||
+          (!('canManageStock' in userDoc()) && userDoc().role in ['master_user', 'manager'])
+        )
+      );
+    }
+
+    function isNearEqual(a, b) {
+      return (a - b) <= 0.01 && (b - a) <= 0.01;
+    }
+
+    function isOrderLockedStatus(st) {
+      return st in [
+        'sales_admin_confirmed',
+        'processing',
+        'ready_for_delivery',
+        'dispatched',
+        'delivered',
+        'cancelled',
+        'confirmed',
+        'shipped'
+      ];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'department',
+          'phone',
+          'role',
+          'accountStatus',
+          'twoFactorVerified',
+          'twoFactorMethod',
+          'twoFactorEnrolledAt',
+          'twoFactorProofToken',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'department',
+          'phone',
+          'role',
+          'accountStatus',
+          'twoFactorVerified',
+          'twoFactorMethod',
+          'twoFactorEnrolledAt',
+          'twoFactorProofToken',
+          'canAccessSalesOrder',
+          'salesOrderAccessUpdatedBy',
+          'salesOrderAccessUpdatedAt',
+          'canEditCustomerMaster',
+          'customerMasterAccessUpdatedBy',
+          'customerMasterAccessUpdatedAt',
+          'canEditItemMaster',
+          'itemMasterAccessUpdatedBy',
+          'itemMasterAccessUpdatedAt',
+          'canManageStock',
+          'stockAccessUpdatedBy',
+          'stockAccessUpdatedAt',
+          'primaryRegion',
+          'authorizedRegions',
+          'regionAccessUpdatedBy',
+          'regionAccessUpdatedAt',
+          'assignedAsmUid',
+          'assignedAsmName',
+          'lastControlledBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100 &&
+        data.department is string && data.department.size() >= 2 && data.department.size() <= 80 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.role in ['super_admin', 'master_user', 'manager', 'asm', 'operator', 'viewer'] &&
+        data.accountStatus in ['active', 'pending_approval', 'suspended'] &&
+        data.twoFactorVerified is bool &&
+        data.twoFactorMethod in ['totp', 'email_otp'] &&
+        data.twoFactorEnrolledAt is timestamp &&
+        data.twoFactorProofToken is string && data.twoFactorProofToken.size() >= 16 && data.twoFactorProofToken.size() <= 256 &&
+        (!('canAccessSalesOrder' in data) || data.canAccessSalesOrder is bool) &&
+        (!('salesOrderAccessUpdatedBy' in data) || (data.salesOrderAccessUpdatedBy is string && data.salesOrderAccessUpdatedBy.size() <= 160)) &&
+        (!('salesOrderAccessUpdatedAt' in data) || (data.salesOrderAccessUpdatedAt is string && data.salesOrderAccessUpdatedAt.size() <= 40)) &&
+        (!('canEditCustomerMaster' in data) || data.canEditCustomerMaster is bool) &&
+        (!('customerMasterAccessUpdatedBy' in data) || (data.customerMasterAccessUpdatedBy is string && data.customerMasterAccessUpdatedBy.size() <= 160)) &&
+        (!('customerMasterAccessUpdatedAt' in data) || (data.customerMasterAccessUpdatedAt is string && data.customerMasterAccessUpdatedAt.size() <= 40)) &&
+        (!('canEditItemMaster' in data) || data.canEditItemMaster is bool) &&
+        (!('itemMasterAccessUpdatedBy' in data) || (data.itemMasterAccessUpdatedBy is string && data.itemMasterAccessUpdatedBy.size() <= 160)) &&
+        (!('itemMasterAccessUpdatedAt' in data) || (data.itemMasterAccessUpdatedAt is string && data.itemMasterAccessUpdatedAt.size() <= 40)) &&
+        (!('canManageStock' in data) || data.canManageStock is bool) &&
+        (!('stockAccessUpdatedBy' in data) || (data.stockAccessUpdatedBy is string && data.stockAccessUpdatedBy.size() <= 160)) &&
+        (!('stockAccessUpdatedAt' in data) || (data.stockAccessUpdatedAt is string && data.stockAccessUpdatedAt.size() <= 40)) &&
+        (!('primaryRegion' in data) || data.primaryRegion in ['', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7']) &&
+        (!('authorizedRegions' in data) || (data.authorizedRegions is list && data.authorizedRegions.size() <= 7 && data.authorizedRegions.hasOnly(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7']))) &&
+        (!('regionAccessUpdatedBy' in data) || (data.regionAccessUpdatedBy is string && data.regionAccessUpdatedBy.size() <= 160)) &&
+        (!('regionAccessUpdatedAt' in data) || (data.regionAccessUpdatedAt is string && data.regionAccessUpdatedAt.size() <= 40)) &&
+        (!('assignedAsmUid' in data) || (data.assignedAsmUid is string && data.assignedAsmUid.size() <= 128)) &&
+        (!('assignedAsmName' in data) || (data.assignedAsmName is string && data.assignedAsmName.size() <= 100)) &&
+        (!('lastControlledBy' in data) || (data.lastControlledBy is string && data.lastControlledBy.size() <= 160)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidItemMaster(data) {
+      return data.keys().hasAll([
+          'itemCode',
+          'description',
+          'unitWeight',
+          'weightUnit',
+          'category',
+          'isActive',
+          'createdBy',
+          'createdByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'itemCode',
+          'itemName',
+          'description',
+          'unitWeight',
+          'weightUnit',
+          'category',
+          'itemSeries',
+          'productType',
+          'colour',
+          'lengthSize',
+          'unitOfMeasurement',
+          'alumexCode',
+          'swisstekCode',
+          'stockItemName',
+          'isActive',
+          'createdBy',
+          'createdByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        !('defaultUnitPrice' in data) &&
+        data.itemCode is string && data.itemCode.size() >= 2 && data.itemCode.size() <= 40 && data.itemCode.matches('^[A-Z0-9_\\-]+$') &&
+        (!('itemName' in data) || (data.itemName is string && data.itemName.size() <= 120)) &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 200 &&
+        (data.unitWeight is int || data.unitWeight is float) && data.unitWeight >= 0 && data.unitWeight <= 100000 &&
+        data.weightUnit in ['kg/unit', 'kg/bar', 'kg/m'] &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+        (!('itemSeries' in data) || data.itemSeries in ['PR', 'NB', '']) &&
+        (!('productType' in data) || (data.productType is string && data.productType.size() <= 80)) &&
+        (!('colour' in data) || (data.colour is string && data.colour.size() <= 60)) &&
+        (!('lengthSize' in data) || (data.lengthSize is string && data.lengthSize.size() <= 60)) &&
+        (!('unitOfMeasurement' in data) || (data.unitOfMeasurement is string && data.unitOfMeasurement.size() <= 40)) &&
+        (!('alumexCode' in data) || (data.alumexCode is string && data.alumexCode.size() <= 60)) &&
+        (!('swisstekCode' in data) || (data.swisstekCode is string && data.swisstekCode.size() <= 60)) &&
+        (!('stockItemName' in data) || (data.stockItemName is string && data.stockItemName.size() <= 200)) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidItemImportHistory(data) {
+      return data.keys().hasAll([
+          'importRefNumber',
+          'fileName',
+          'importedByUid',
+          'importedByName',
+          'importedByEmail',
+          'totalUploaded',
+          'importedCount',
+          'existingCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'importRefNumber',
+          'fileName',
+          'importedByUid',
+          'importedByName',
+          'importedByEmail',
+          'totalUploaded',
+          'importedCount',
+          'updatedCount',
+          'unchangedCount',
+          'unclassifiedCount',
+          'existingCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.importRefNumber is string && data.importRefNumber.size() >= 4 && data.importRefNumber.size() <= 48 && data.importRefNumber.matches('^[A-Z0-9_\\-]+$') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        isValidId(data.importedByUid) &&
+        data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 100 &&
+        data.importedByEmail is string && data.importedByEmail.size() >= 3 && data.importedByEmail.size() <= 160 &&
+        data.totalUploaded is int && data.totalUploaded >= 0 && data.totalUploaded <= 100000 &&
+        data.importedCount is int && data.importedCount >= 0 && data.importedCount <= 100000 &&
+        (!('updatedCount' in data) || (data.updatedCount is int && data.updatedCount >= 0 && data.updatedCount <= 100000)) &&
+        (!('unchangedCount' in data) || (data.unchangedCount is int && data.unchangedCount >= 0 && data.unchangedCount <= 100000)) &&
+        (!('unclassifiedCount' in data) || (data.unclassifiedCount is int && data.unclassifiedCount >= 0 && data.unclassifiedCount <= 100000)) &&
+        data.existingCount is int && data.existingCount >= 0 && data.existingCount <= 100000 &&
+        data.duplicateCount is int && data.duplicateCount >= 0 && data.duplicateCount <= 100000 &&
+        data.invalidCount is int && data.invalidCount >= 0 && data.invalidCount <= 100000 &&
+        data.status in ['completed', 'partial', 'failed'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidItemCodeConversion(data) {
+      return data.keys().hasAll([
+          'otherItemCode',
+          'otherItemDescription',
+          'ultraItemCode',
+          'ultraItemName',
+          'itemSeries',
+          'isActive',
+          'createdBy',
+          'createdByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'otherItemCode',
+          'otherItemDescription',
+          'ultraItemCode',
+          'ultraItemName',
+          'itemSeries',
+          'isActive',
+          'createdBy',
+          'createdByEmail',
+          'updatedBy',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.otherItemCode is string && data.otherItemCode.size() >= 1 && data.otherItemCode.size() <= 40 && data.otherItemCode.matches('^[A-Z0-9_\\-]+$') &&
+        data.otherItemDescription is string && data.otherItemDescription.size() <= 200 &&
+        data.ultraItemCode is string && data.ultraItemCode.size() >= 2 && data.ultraItemCode.size() <= 40 && data.ultraItemCode.matches('^[A-Z0-9_\\-]+$') &&
+        data.ultraItemName is string && data.ultraItemName.size() >= 1 && data.ultraItemName.size() <= 200 &&
+        data.itemSeries in ['PR', 'NB', ''] &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 160 &&
+        (!('updatedBy' in data) || isValidId(data.updatedBy)) &&
+        (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 160)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidItemConversionImportHistory(data) {
+      return data.keys().hasAll([
+          'importRefNumber',
+          'fileName',
+          'importedByUid',
+          'importedByName',
+          'importedByEmail',
+          'totalUploaded',
+          'importedCount',
+          'updatedCount',
+          'unchangedCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'importRefNumber',
+          'fileName',
+          'importedByUid',
+          'importedByName',
+          'importedByEmail',
+          'totalUploaded',
+          'importedCount',
+          'updatedCount',
+          'unchangedCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.importRefNumber is string && data.importRefNumber.size() >= 4 && data.importRefNumber.size() <= 48 && data.importRefNumber.matches('^[A-Z0-9_\\-]+$') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        isValidId(data.importedByUid) &&
+        data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 100 &&
+        data.importedByEmail is string && data.importedByEmail.size() >= 3 && data.importedByEmail.size() <= 160 &&
+        data.totalUploaded is int && data.totalUploaded >= 0 && data.totalUploaded <= 100000 &&
+        data.importedCount is int && data.importedCount >= 0 && data.importedCount <= 100000 &&
+        data.updatedCount is int && data.updatedCount >= 0 && data.updatedCount <= 100000 &&
+        data.unchangedCount is int && data.unchangedCount >= 0 && data.unchangedCount <= 100000 &&
+        data.duplicateCount is int && data.duplicateCount >= 0 && data.duplicateCount <= 100000 &&
+        data.invalidCount is int && data.invalidCount >= 0 && data.invalidCount <= 100000 &&
+        data.status in ['completed', 'partial', 'failed'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCustomerImportHistory(data) {
+      return data.keys().hasAll([
+          'importRefNumber',
+          'fileName',
+          'importedByUid',
+          'importedByName',
+          'importedByEmail',
+          'totalUploaded',
+          'importedCount',
+          'updatedCount',
+          'unchangedCount',
+          'existingCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'importRefNumber',
+          'fileName',
+          'importedByUid',
+          'importedByName',
+          'importedByEmail',
+          'totalUploaded',
+          'importedCount',
+          'updatedCount',
+          'unchangedCount',
+          'existingCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.importRefNumber is string && data.importRefNumber.size() >= 4 && data.importRefNumber.size() <= 48 && data.importRefNumber.matches('^[A-Z0-9_\\-]+$') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        isValidId(data.importedByUid) &&
+        data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 100 &&
+        data.importedByEmail is string && data.importedByEmail.size() >= 3 && data.importedByEmail.size() <= 160 &&
+        data.totalUploaded is int && data.totalUploaded >= 0 && data.totalUploaded <= 100000 &&
+        data.importedCount is int && data.importedCount >= 0 && data.importedCount <= 100000 &&
+        data.updatedCount is int && data.updatedCount >= 0 && data.updatedCount <= 100000 &&
+        data.unchangedCount is int && data.unchangedCount >= 0 && data.unchangedCount <= 100000 &&
+        data.existingCount is int && data.existingCount >= 0 && data.existingCount <= 100000 &&
+        data.duplicateCount is int && data.duplicateCount >= 0 && data.duplicateCount <= 100000 &&
+        data.invalidCount is int && data.invalidCount >= 0 && data.invalidCount <= 100000 &&
+        data.status in ['completed', 'partial', 'failed'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCustomerMaster(data) {
+      return data.keys().hasAll([
+          'dealerId',
+          'dealerName',
+          'region',
+          'mc',
+          'asm',
+          'cluster',
+          'createdDate',
+          'customerCode',
+          'customerName',
+          'email',
+          'phone',
+          'address',
+          'taxId',
+          'isActive',
+          'createdBy',
+          'createdByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dealerId',
+          'dealerName',
+          'region',
+          'mc',
+          'asm',
+          'cluster',
+          'createdDate',
+          'customerCode',
+          'customerName',
+          'email',
+          'phone',
+          'address',
+          'taxId',
+          'businessName',
+          'assignedSalesExecUid',
+          'assignedSalesExecName',
+          'assignedSalesExecEmail',
+          'customerLoginStatus',
+          'emailAuthorized',
+          'phoneAuthorized',
+          'isActive',
+          'createdBy',
+          'createdByEmail',
+          'updatedBy',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.dealerId is string && data.dealerId.size() >= 2 && data.dealerId.size() <= 40 && data.dealerId.matches('^[A-Z0-9_\\-]+$') &&
+        data.dealerName is string && data.dealerName.size() >= 2 && data.dealerName.size() <= 120 &&
+        data.region is string && data.region.size() >= 1 && data.region.size() <= 80 &&
+        data.mc is string && data.mc.size() >= 1 && data.mc.size() <= 60 &&
+        data.asm is string && data.asm.size() >= 1 && data.asm.size() <= 100 &&
+        data.cluster is string && data.cluster.size() >= 1 && data.cluster.size() <= 80 &&
+        data.createdDate is string && data.createdDate.size() == 10 && data.createdDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.customerCode == data.dealerId &&
+        data.customerName == data.dealerName &&
+        data.email is string && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.address is string && data.address.size() <= 250 &&
+        data.taxId is string && data.taxId.size() <= 40 &&
+        (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 120)) &&
+        (!('assignedSalesExecUid' in data) || (data.assignedSalesExecUid is string && data.assignedSalesExecUid.size() <= 128)) &&
+        (!('assignedSalesExecName' in data) || (data.assignedSalesExecName is string && data.assignedSalesExecName.size() <= 100)) &&
+        (!('assignedSalesExecEmail' in data) || (data.assignedSalesExecEmail is string && data.assignedSalesExecEmail.size() <= 160)) &&
+        (!('customerLoginStatus' in data) || data.customerLoginStatus in ['active', 'inactive']) &&
+        (!('emailAuthorized' in data) || data.emailAuthorized is bool) &&
+        (!('phoneAuthorized' in data) || data.phoneAuthorized is bool) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 160 &&
+        (!('updatedBy' in data) || isValidId(data.updatedBy)) &&
+        (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 160)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSeriesCounter(data) {
+      return data.keys().hasAll(['seriesCode', 'lastNumber', 'year', 'updatedAt']) &&
+        data.keys().hasOnly(['seriesCode', 'lastNumber', 'year', 'updatedAt']) &&
+        data.seriesCode in ['PR', 'NB'] &&
+        data.lastNumber is int && data.lastNumber >= 1 && data.lastNumber <= 9999999 &&
+        data.year is int && data.year >= 2020 && data.year <= 2100 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderNumber',
+          'series',
+          'orderDate',
+          'deliveryDate',
+          'customerCode',
+          'customerName',
+          'customerEmail',
+          'customerPhone',
+          'shippingAddress',
+          'salesExecutiveId',
+          'salesExecutiveName',
+          'narration',
+          'itemSummary',
+          'category',
+          'lineItemCount',
+          'quantity',
+          'totalWeight',
+          'status',
+          'isLocked',
+          'priority',
+          'notes',
+          'adminConfirmedBy',
+          'adminConfirmedAt',
+          'createdBy',
+          'createdByEmail',
+          'assignedTo',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderNumber',
+          'series',
+          'orderDate',
+          'deliveryDate',
+          'customerCode',
+          'customerName',
+          'customerEmail',
+          'customerPhone',
+          'shippingAddress',
+          'salesExecutiveId',
+          'salesExecutiveName',
+          'narration',
+          'itemSummary',
+          'category',
+          'lineItemCount',
+          'quantity',
+          'totalWeight',
+          'totalOrderValue',
+          'discountPercentage',
+          'discountAmount',
+          'finalOrderValue',
+          'currency',
+          'status',
+          'isLocked',
+          'priority',
+          'notes',
+          'adminConfirmedBy',
+          'adminConfirmedAt',
+          'createdBy',
+          'createdByEmail',
+          'assignedTo',
+          'assignedStaffName',
+          'specialTag',
+          'convertShortStockToPr',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        !('unitPrice' in data) &&
+        !('totalAmount' in data) &&
+        data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32 && data.orderNumber.matches('^[A-Z0-9\\-]+$') &&
+        data.series in ['PR', 'NB'] &&
+        data.orderDate is string && data.orderDate.size() == 10 && data.orderDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.deliveryDate is string && data.deliveryDate.size() <= 10 &&
+        (data.deliveryDate == '' || data.deliveryDate.matches('^\\d{4}-\\d{2}-\\d{2}$')) &&
+        data.customerCode is string && data.customerCode.size() <= 40 &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
+        data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 160 &&
+        data.customerPhone is string && data.customerPhone.size() <= 32 &&
+        data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 250 &&
+        isValidId(data.salesExecutiveId) &&
+        data.salesExecutiveName is string && data.salesExecutiveName.size() >= 2 && data.salesExecutiveName.size() <= 100 &&
+        data.narration is string && data.narration.size() <= 500 &&
+        data.itemSummary is string && data.itemSummary.size() >= 2 && data.itemSummary.size() <= 200 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+        data.lineItemCount is int && data.lineItemCount >= 1 && data.lineItemCount <= 999 &&
+        (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 10000000 &&
+        (data.totalWeight is int || data.totalWeight is float) && data.totalWeight >= 0 && data.totalWeight <= 100000000 &&
+        (!('totalOrderValue' in data) || ((data.totalOrderValue is int || data.totalOrderValue is float) && data.totalOrderValue >= 0 && data.totalOrderValue <= 1000000000)) &&
+        (!('discountPercentage' in data) || ((data.discountPercentage is int || data.discountPercentage is float) && data.discountPercentage >= 0 && data.discountPercentage <= 100)) &&
+        (!('discountAmount' in data) || ((data.discountAmount is int || data.discountAmount is float) && data.discountAmount >= 0 && data.discountAmount <= 1000000000)) &&
+        (!('finalOrderValue' in data) || ((data.finalOrderValue is int || data.finalOrderValue is float) && data.finalOrderValue >= 0 && data.finalOrderValue <= 1000000000)) &&
+        (!('currency' in data) || data.currency in ['USD', 'EUR', 'GBP', 'INR', 'AED']) &&
+        data.status in [
+          'draft',
+          'confirmed_pending_admin',
+          'sales_admin_confirmed',
+          'processing',
+          'ready_for_delivery',
+          'dispatched',
+          'delivered',
+          'cancelled',
+          'pending',
+          'confirmed',
+          'shipped'
+        ] &&
+        data.isLocked is bool &&
+        data.priority in ['standard', 'express', 'urgent'] &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.adminConfirmedBy is string && data.adminConfirmedBy.size() <= 160 &&
+        data.adminConfirmedAt is string && data.adminConfirmedAt.size() <= 40 &&
+        isValidId(data.createdBy) &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 160 &&
+        data.assignedTo is string && data.assignedTo.size() <= 128 &&
+        (data.assignedTo == '' || data.assignedTo.matches('^[a-zA-Z0-9_\\-]+$')) &&
+        (!('assignedStaffName' in data) || (data.assignedStaffName is string && data.assignedStaffName.size() <= 100)) &&
+        (!('specialTag' in data) || (data.specialTag is string && data.specialTag.size() <= 60)) &&
+        (!('convertShortStockToPr' in data) || data.convertShortStockToPr is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderLineItem(data) {
+      return data.keys().hasAll([
+          'lineNumber',
+          'itemCode',
+          'itemName',
+          'quantity',
+          'masterWeight',
+          'totalWeight'
+        ]) &&
+        data.keys().hasOnly([
+          'lineNumber',
+          'itemCode',
+          'itemName',
+          'quantity',
+          'masterWeight',
+          'totalWeight',
+          'sourceOtherItemCode'
+        ]) &&
+        !('unitPrice' in data) &&
+        !('lineTotal' in data) &&
+        data.lineNumber is int && data.lineNumber >= 1 && data.lineNumber <= 999 &&
+        data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 40 &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200 &&
+        (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 100000 &&
+        (data.masterWeight is int || data.masterWeight is float) && data.masterWeight >= 0 && data.masterWeight <= 100000 &&
+        (data.totalWeight is int || data.totalWeight is float) && data.totalWeight >= 0 && data.totalWeight <= 100000000 &&
+        (!('sourceOtherItemCode' in data) || (data.sourceOtherItemCode is string && data.sourceOtherItemCode.size() <= 40));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid',
+          'actorEmail',
+          'action',
+          'targetType',
+          'targetId',
+          'summary',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'actorUid',
+          'actorEmail',
+          'actorName',
+          'action',
+          'targetType',
+          'targetId',
+          'summary',
+          'dealerId',
+          'dealerName',
+          'fieldModified',
+          'previousValue',
+          'updatedValue',
+          'createdAt'
+        ]) &&
+        isValidId(data.actorUid) &&
+        data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160 &&
+        (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 100)) &&
+        data.action in [
+          'USER_CREATED_2FA',
+          'USER_ROLE_CHANGED',
+          'USER_STATUS_CHANGED',
+          'USER_2FA_RESET',
+          'USER_DELETED',
+          'SALES_ORDER_ACCESS_GRANTED',
+          'SALES_ORDER_ACCESS_REVOKED',
+          'CUSTOMER_ACCESS_GRANTED',
+          'CUSTOMER_ACCESS_REVOKED',
+          'ITEM_ACCESS_GRANTED',
+          'ITEM_ACCESS_REVOKED',
+          'STOCK_ACCESS_GRANTED',
+          'STOCK_ACCESS_REVOKED',
+          'ROLE_BULK_ACCESS_UPDATED',
+          'REGION_ACCESS_UPDATED',
+          'CUSTOMER_PORTAL_REGISTERED',
+          'CUSTOMER_PORTAL_STATUS_CHANGED',
+          'CUSTOMER_ORDER_SUBMITTED',
+          'CUSTOMER_ORDER_STATUS_UPDATED',
+          'ITEM_CREATED',
+          'ITEM_UPDATED',
+          'ITEM_IMPORTED',
+          'CONVERSION_CREATED',
+          'CONVERSION_UPDATED',
+          'CONVERSION_IMPORTED',
+          'CUSTOMER_CREATED',
+          'CUSTOMER_UPDATED',
+          'CUSTOMER_IMPORTED',
+          'STOCK_UPLOADED',
+          'STOCK_ADJUSTED',
+          'STOCK_RESERVED',
+          'STOCK_RELEASED',
+          'STOCK_DISPATCHED',
+          'ORDER_CREATED',
+          'ORDER_CONFIRMED_SE',
+          'ORDER_CONFIRMED_ADMIN',
+          'ORDER_DELIVERY_UPDATED',
+          'ORDER_UPDATED',
+          'ORDER_STATUS_CHANGED',
+          'ORDER_DELETED'
+        ] &&
+        data.targetType in ['user', 'order', 'item', 'customer', 'conversion', 'stock', 'auth'] &&
+        isValidId(data.targetId) &&
+        data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 300 &&
+        (!('dealerId' in data) || (data.dealerId is string && data.dealerId.size() <= 40)) &&
+        (!('dealerName' in data) || (data.dealerName is string && data.dealerName.size() <= 120)) &&
+        (!('fieldModified' in data) || (data.fieldModified is string && data.fieldModified.size() <= 60)) &&
+        (!('previousValue' in data) || (data.previousValue is string && data.previousValue.size() <= 200)) &&
+        (!('updatedValue' in data) || (data.updatedValue is string && data.updatedValue.size() <= 200)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStockBalance(data) {
+      return data.keys().hasAll([
+          'itemCode',
+          'itemName',
+          'physicalStock',
+          'reservedQuantity',
+          'availableStock',
+          'lastUpdatedDate',
+          'updatedBy',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'itemCode',
+          'itemName',
+          'physicalStock',
+          'reservedQuantity',
+          'availableStock',
+          'lowStockThreshold',
+          'lastUpdatedDate',
+          'updatedBy',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.itemCode is string && data.itemCode.size() >= 2 && data.itemCode.size() <= 40 && data.itemCode.matches('^[A-Z0-9_\\-]+$') &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200 &&
+        (data.physicalStock is int || data.physicalStock is float) && data.physicalStock >= 0 && data.physicalStock <= 100000000 &&
+        (data.reservedQuantity is int || data.reservedQuantity is float) && data.reservedQuantity >= 0 && data.reservedQuantity <= 100000000 &&
+        (data.availableStock is int || data.availableStock is float) && data.availableStock >= -100000000 && data.availableStock <= 100000000 &&
+        isNearEqual(data.availableStock, data.physicalStock - data.reservedQuantity) &&
+        (!('lowStockThreshold' in data) || ((data.lowStockThreshold is int || data.lowStockThreshold is float) && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000000)) &&
+        data.lastUpdatedDate is string && data.lastUpdatedDate.size() == 10 && data.lastUpdatedDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isValidId(data.updatedBy) &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockItem(data) {
+      return data.keys().hasAll([
+          'stockKey',
+          'normalizedName',
+          'itemName',
+          'grade',
+          'linkedItemCode',
+          'verificationStatus',
+          'stockQty',
+          'reservedQty',
+          'availableQty',
+          'unit',
+          'weightKg',
+          'stockDate',
+          'lastUploadRef',
+          'updatedBy',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'stockKey',
+          'normalizedName',
+          'itemName',
+          'grade',
+          'linkedItemCode',
+          'verificationStatus',
+          'stockQty',
+          'reservedQty',
+          'availableQty',
+          'unit',
+          'weightKg',
+          'stockDate',
+          'lastUploadRef',
+          'updatedBy',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.stockKey is string && data.stockKey.size() >= 4 && data.stockKey.size() <= 64 && data.stockKey.matches('^[A-Z0-9_]+$') &&
+        data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 200 &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200 &&
+        data.grade in ['PR', 'NB'] &&
+        data.linkedItemCode is string && data.linkedItemCode.size() <= 40 &&
+        data.verificationStatus in ['verified', 'pending_verification'] &&
+        (data.stockQty is int || data.stockQty is float) && data.stockQty >= 0 && data.stockQty <= 100000000 &&
+        (data.reservedQty is int || data.reservedQty is float) && data.reservedQty >= 0 && data.reservedQty <= 100000000 &&
+        (data.availableQty is int || data.availableQty is float) && data.availableQty >= -100000000 && data.availableQty <= 100000000 &&
+        isNearEqual(data.availableQty, data.stockQty - data.reservedQty) &&
+        data.unit is string && data.unit.size() <= 40 &&
+        (data.weightKg is int || data.weightKg is float) && data.weightKg >= 0 && data.weightKg <= 100000000 &&
+        data.stockDate is string && data.stockDate.size() == 10 && data.stockDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.lastUploadRef is string && data.lastUploadRef.size() <= 48 &&
+        isValidId(data.updatedBy) &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll([
+          'movementType',
+          'itemCode',
+          'itemName',
+          'previousPhysicalStock',
+          'newPhysicalStock',
+          'physicalDelta',
+          'previousReservedQuantity',
+          'newReservedQuantity',
+          'reservedDelta',
+          'previousAvailableStock',
+          'newAvailableStock',
+          'referenceType',
+          'referenceId',
+          'reason',
+          'actorUid',
+          'actorEmail',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'movementType',
+          'itemCode',
+          'itemName',
+          'previousPhysicalStock',
+          'newPhysicalStock',
+          'physicalDelta',
+          'previousReservedQuantity',
+          'newReservedQuantity',
+          'reservedDelta',
+          'previousAvailableStock',
+          'newAvailableStock',
+          'referenceType',
+          'referenceId',
+          'orderNumber',
+          'customerName',
+          'reason',
+          'actorUid',
+          'actorName',
+          'actorEmail',
+          'createdAt'
+        ]) &&
+        data.movementType in ['excel_upload', 'manual_adjustment', 'order_reserved', 'order_adjusted', 'order_released', 'order_dispatched'] &&
+        data.itemCode is string && data.itemCode.size() >= 2 && data.itemCode.size() <= 40 && data.itemCode.matches('^[A-Z0-9_\\-]+$') &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 200 &&
+        (data.previousPhysicalStock is int || data.previousPhysicalStock is float) &&
+        (data.newPhysicalStock is int || data.newPhysicalStock is float) &&
+        (data.physicalDelta is int || data.physicalDelta is float) &&
+        (data.previousReservedQuantity is int || data.previousReservedQuantity is float) &&
+        (data.newReservedQuantity is int || data.newReservedQuantity is float) &&
+        (data.reservedDelta is int || data.reservedDelta is float) &&
+        (data.previousAvailableStock is int || data.previousAvailableStock is float) &&
+        (data.newAvailableStock is int || data.newAvailableStock is float) &&
+        data.referenceType in ['upload', 'order', 'adjustment'] &&
+        data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 128 &&
+        (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 32)) &&
+        (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120)) &&
+        data.reason is string && data.reason.size() <= 500 &&
+        isValidId(data.actorUid) &&
+        (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 100)) &&
+        data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStockUploadHistory(data) {
+      return data.keys().hasAll([
+          'uploadRefNumber',
+          'fileName',
+          'uploadedByUid',
+          'uploadedByName',
+          'uploadedByEmail',
+          'totalUploaded',
+          'createdCount',
+          'updatedCount',
+          'unchangedCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uploadRefNumber',
+          'fileName',
+          'grade',
+          'stockDate',
+          'uploadedByUid',
+          'uploadedByName',
+          'uploadedByEmail',
+          'totalUploaded',
+          'createdCount',
+          'updatedCount',
+          'unchangedCount',
+          'missingZeroedCount',
+          'pendingVerificationCount',
+          'wrongGradeSkippedCount',
+          'duplicateCount',
+          'invalidCount',
+          'status',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.uploadRefNumber is string && data.uploadRefNumber.size() >= 4 && data.uploadRefNumber.size() <= 48 && data.uploadRefNumber.matches('^[A-Z0-9_\\-]+$') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        (!('grade' in data) || data.grade in ['PR', 'NB']) &&
+        (!('stockDate' in data) || (data.stockDate is string && data.stockDate.size() <= 10)) &&
+        isValidId(data.uploadedByUid) &&
+        data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 100 &&
+        data.uploadedByEmail is string && data.uploadedByEmail.size() >= 3 && data.uploadedByEmail.size() <= 160 &&
+        data.totalUploaded is int && data.totalUploaded >= 0 && data.totalUploaded <= 100000 &&
+        data.createdCount is int && data.createdCount >= 0 && data.createdCount <= 100000 &&
+        data.updatedCount is int && data.updatedCount >= 0 && data.updatedCount <= 100000 &&
+        data.unchangedCount is int && data.unchangedCount >= 0 && data.unchangedCount <= 100000 &&
+        (!('missingZeroedCount' in data) || (data.missingZeroedCount is int && data.missingZeroedCount >= 0 && data.missingZeroedCount <= 100000)) &&
+        (!('pendingVerificationCount' in data) || (data.pendingVerificationCount is int && data.pendingVerificationCount >= 0 && data.pendingVerificationCount <= 100000)) &&
+        (!('wrongGradeSkippedCount' in data) || (data.wrongGradeSkippedCount is int && data.wrongGradeSkippedCount >= 0 && data.wrongGradeSkippedCount <= 100000)) &&
+        data.duplicateCount is int && data.duplicateCount >= 0 && data.duplicateCount <= 100000 &&
+        data.invalidCount is int && data.invalidCount >= 0 && data.invalidCount <= 100000 &&
+        data.status in ['completed', 'partial', 'failed'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isSuperAdmin() || (isEmailVerified() && isValidId(userId) && isOwner(userId));
+      allow list: if isSuperAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().twoFactorVerified == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().twoFactorEnrolledAt == request.time &&
+        (
+          (isSuperAdmin() && incoming().role == 'super_admin' && incoming().accountStatus == 'active') ||
+          (!isSuperAdmin() && incoming().role in ['operator', 'viewer'] && incoming().accountStatus == 'active' && (!('canEditCustomerMaster' in incoming()) || incoming().canEditCustomerMaster == false) && (!('canEditItemMaster' in incoming()) || incoming().canEditItemMaster == false) && (!('canManageStock' in incoming()) || incoming().canManageStock == false) && (!('canAccessSalesOrder' in incoming()) || (incoming().role == 'operator' && incoming().canAccessSalesOrder == true) || incoming().canAccessSalesOrder == false))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'accountStatus',
+              'twoFactorVerified',
+              'canAccessSalesOrder',
+              'salesOrderAccessUpdatedBy',
+              'salesOrderAccessUpdatedAt',
+              'canEditCustomerMaster',
+              'customerMasterAccessUpdatedBy',
+              'customerMasterAccessUpdatedAt',
+              'canEditItemMaster',
+              'itemMasterAccessUpdatedBy',
+              'itemMasterAccessUpdatedAt',
+              'canManageStock',
+              'stockAccessUpdatedBy',
+              'stockAccessUpdatedAt',
+              'primaryRegion',
+              'authorizedRegions',
+              'regionAccessUpdatedBy',
+              'regionAccessUpdatedAt',
+              'assignedAsmUid',
+              'assignedAsmName',
+              'displayName',
+              'department',
+              'phone',
+              'lastControlledBy',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(userId) &&
+            existing().accountStatus != 'suspended' &&
+            incoming().role == existing().role &&
+            incoming().accountStatus == existing().accountStatus &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['twoFactorEnrolledAt']) || incoming().twoFactorEnrolledAt == request.time) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'department',
+              'phone',
+              'twoFactorVerified',
+              'twoFactorMethod',
+              'twoFactorEnrolledAt',
+              'twoFactorProofToken',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // --- /itemMaster/{itemId} ---
+    match /itemMaster/{itemId} {
+      allow get: if isSuperAdmin() || (isValidId(itemId) && (canManageItemMaster() || canAccessSalesOrder()));
+      allow list: if isSuperAdmin() || ((canManageItemMaster() || canAccessSalesOrder()) && resource.data.itemCode >= '');
+
+      allow create: if isEmailVerified() &&
+        isValidId(itemId) &&
+        isValidItemMaster(incoming()) &&
+        itemId == incoming().itemCode &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageItemMaster();
+
+      allow update: if isEmailVerified() &&
+        isValidId(itemId) &&
+        isValidItemMaster(incoming()) &&
+        incoming().itemCode == existing().itemCode &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByEmail == existing().createdByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || (canManageItemMaster() && existing().createdBy == request.auth.uid)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'itemName',
+          'description',
+          'unitWeight',
+          'weightUnit',
+          'category',
+          'itemSeries',
+          'productType',
+          'colour',
+          'lengthSize',
+          'unitOfMeasurement',
+          'alumexCode',
+          'swisstekCode',
+          'stockItemName',
+          'isActive',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(itemId);
+    }
+
+    // --- /itemImportHistory/{importId} ---
+    match /itemImportHistory/{importId} {
+      allow get: if isSuperAdmin() || (isValidId(importId) && canManageItemMaster() && existing().importedByUid == request.auth.uid);
+      allow list: if isSuperAdmin() || (canManageItemMaster() && resource.data.importedByUid == request.auth.uid);
+
+      allow create: if isEmailVerified() &&
+        isValidId(importId) &&
+        isValidItemImportHistory(incoming()) &&
+        incoming().importedByUid == request.auth.uid &&
+        incoming().importedByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        canManageItemMaster();
+
+      allow update, delete: if false;
+    }
+
+    // --- /itemCodeConversions/{conversionId} ---
+    match /itemCodeConversions/{conversionId} {
+      allow get: if isSuperAdmin() || (isValidId(conversionId) && (canManageItemMaster() || canAccessSalesOrder()));
+      allow list: if isSuperAdmin() || ((canManageItemMaster() || canAccessSalesOrder()) && resource.data.otherItemCode >= '');
+
+      allow create: if isEmailVerified() &&
+        isValidId(conversionId) &&
+        isValidItemCodeConversion(incoming()) &&
+        conversionId == incoming().otherItemCode &&
+        exists(/databases/$(database)/documents/itemMaster/$(incoming().ultraItemCode)) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageItemMaster();
+
+      allow update: if isEmailVerified() &&
+        isValidId(conversionId) &&
+        isValidItemCodeConversion(incoming()) &&
+        incoming().otherItemCode == existing().otherItemCode &&
+        exists(/databases/$(database)/documents/itemMaster/$(incoming().ultraItemCode)) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByEmail == existing().createdByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || (canManageItemMaster() && existing().createdBy == request.auth.uid)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'otherItemDescription',
+          'ultraItemCode',
+          'ultraItemName',
+          'itemSeries',
+          'isActive',
+          'updatedBy',
+          'updatedByEmail',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(conversionId);
+    }
+
+    // --- /itemConversionImportHistory/{importId} ---
+    match /itemConversionImportHistory/{importId} {
+      allow get: if isSuperAdmin() || (isValidId(importId) && canManageItemMaster() && existing().importedByUid == request.auth.uid);
+      allow list: if isSuperAdmin() || (canManageItemMaster() && resource.data.importedByUid == request.auth.uid);
+
+      allow create: if isEmailVerified() &&
+        isValidId(importId) &&
+        isValidItemConversionImportHistory(incoming()) &&
+        incoming().importedByUid == request.auth.uid &&
+        incoming().importedByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        canManageItemMaster();
+
+      allow update, delete: if false;
+    }
+
+    // --- /customerMaster/{customerId} ---
+    match /customerMaster/{customerId} {
+      allow get: if isSuperAdmin() || (
+        isValidId(customerId) &&
+        (canManageCustomerMaster() || canAccessSalesOrder()) &&
+        existing().createdBy == request.auth.uid
+      );
+      allow list: if isSuperAdmin() || (
+        (canManageCustomerMaster() || canAccessSalesOrder()) &&
+        resource.data.createdBy == request.auth.uid
+      );
+
+      allow create: if isEmailVerified() &&
+        isValidId(customerId) &&
+        isValidCustomerMaster(incoming()) &&
+        customerId == incoming().dealerId &&
+        customerId == incoming().customerCode &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageCustomerMaster();
+
+      allow update: if isEmailVerified() &&
+        isValidId(customerId) &&
+        isValidCustomerMaster(incoming()) &&
+        incoming().dealerId == customerId &&
+        incoming().customerCode == customerId &&
+        (!('dealerId' in existing()) || incoming().dealerId == existing().dealerId) &&
+        (!('createdDate' in existing()) || incoming().createdDate == existing().createdDate) &&
+        incoming().customerCode == existing().customerCode &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByEmail == existing().createdByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || (canManageCustomerMaster() && existing().createdBy == request.auth.uid)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dealerId',
+          'dealerName',
+          'region',
+          'mc',
+          'asm',
+          'cluster',
+          'createdDate',
+          'customerName',
+          'email',
+          'phone',
+          'address',
+          'taxId',
+          'businessName',
+          'assignedSalesExecUid',
+          'assignedSalesExecName',
+          'assignedSalesExecEmail',
+          'customerLoginStatus',
+          'emailAuthorized',
+          'phoneAuthorized',
+          'isActive',
+          'updatedBy',
+          'updatedByEmail',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- /customerImportHistory/{importId} ---
+    match /customerImportHistory/{importId} {
+      allow get: if isSuperAdmin() || (isValidId(importId) && canManageCustomerMaster() && existing().importedByUid == request.auth.uid);
+      allow list: if isSuperAdmin() || (canManageCustomerMaster() && resource.data.importedByUid == request.auth.uid);
+
+      allow create: if isEmailVerified() &&
+        isValidId(importId) &&
+        isValidCustomerImportHistory(incoming()) &&
+        incoming().importedByUid == request.auth.uid &&
+        incoming().importedByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        canManageCustomerMaster();
+
+      allow update, delete: if false;
+    }
+
+    // --- /seriesCounters/{seriesCode} ---
+    match /seriesCounters/{seriesCode} {
+      allow get: if isSuperAdmin() || (seriesCode in ['PR', 'NB'] && canAccessSalesOrder());
+      allow list: if isSuperAdmin() || (canAccessSalesOrder() && resource.data.seriesCode in ['PR', 'NB']);
+
+      allow create: if isEmailVerified() &&
+        seriesCode in ['PR', 'NB'] &&
+        isValidSeriesCounter(incoming()) &&
+        incoming().seriesCode == seriesCode &&
+        incoming().lastNumber == 1 &&
+        incoming().updatedAt == request.time &&
+        canAccessSalesOrder() &&
+        isActiveNonViewer();
+
+      allow update: if isEmailVerified() &&
+        seriesCode in ['PR', 'NB'] &&
+        isValidSeriesCounter(incoming()) &&
+        incoming().seriesCode == existing().seriesCode &&
+        incoming().lastNumber == existing().lastNumber + 1 &&
+        incoming().updatedAt == request.time &&
+        canAccessSalesOrder() &&
+        isActiveNonViewer();
+
+      allow delete: if false;
+    }
+
+    // --- /orders/{orderId} ---
+    match /orders/{orderId} {
+      allow get: if isSuperAdmin() || (
+        isValidId(orderId) &&
+        canAccessSalesOrder() &&
+        existing().createdBy == request.auth.uid
+      );
+
+      allow list: if isSuperAdmin() || (
+        canAccessSalesOrder() &&
+        resource.data.createdBy == request.auth.uid
+      );
+
+      allow create: if isEmailVerified() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdByEmail == request.auth.token.email &&
+        incoming().salesExecutiveId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            canAccessSalesOrder() &&
+            isActiveNonViewer() &&
+            incoming().status in ['draft', 'confirmed_pending_admin'] &&
+            incoming().isLocked == false
+          )
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByEmail == existing().createdByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            canAccessSalesOrder() &&
+            existing().createdBy == request.auth.uid &&
+            (
+              isSalesAdmin() ||
+              (
+                isActiveNonViewer() &&
+                existing().isLocked == false &&
+                !isOrderLockedStatus(existing().status) &&
+                incoming().isLocked == false &&
+                incoming().status in ['draft', 'confirmed_pending_admin'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'orderNumber',
+                  'series',
+                  'orderDate',
+                  'customerCode',
+                  'customerName',
+                  'customerEmail',
+                  'customerPhone',
+                  'shippingAddress',
+                  'narration',
+                  'itemSummary',
+                  'category',
+                  'lineItemCount',
+                  'quantity',
+                  'totalWeight',
+                  'discountPercentage',
+                  'status',
+                  'priority',
+                  'notes',
+                  'assignedStaffName',
+                  'specialTag',
+                  'convertShortStockToPr',
+                  'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(orderId);
+
+      // --- /orders/{orderId}/items/{lineId} ---
+      match /items/{lineId} {
+        allow get: if isSuperAdmin() || (
+          isValidId(orderId) &&
+          isValidId(lineId) &&
+          canAccessSalesOrder() &&
+          get(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid
+        );
+
+        allow list: if isSuperAdmin() || (
+          isValidId(orderId) &&
+          canAccessSalesOrder() &&
+          get(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid &&
+          resource.data.lineNumber >= 1
+        );
+
+        allow create: if isEmailVerified() &&
+          isValidId(orderId) &&
+          isValidId(lineId) &&
+          isValidOrderLineItem(incoming()) &&
+          existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+          exists(/databases/$(database)/documents/itemMaster/$(incoming().itemCode)) &&
+          get(/databases/$(database)/documents/itemMaster/$(incoming().itemCode)).data.isActive == true &&
+          get(/databases/$(database)/documents/itemMaster/$(incoming().itemCode)).data.itemSeries == getAfter(/databases/$(database)/documents/orders/$(orderId)).data.series &&
+          (
+            isSuperAdmin() ||
+            (
+              canAccessSalesOrder() &&
+              getAfter(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid &&
+              (
+                isSalesAdmin() ||
+                (
+                  isActiveNonViewer() &&
+                  getAfter(/databases/$(database)/documents/orders/$(orderId)).data.isLocked == false &&
+                  !isOrderLockedStatus(getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status)
+                )
+              )
+            )
+          );
+
+        allow update: if isEmailVerified() &&
+          isValidId(orderId) &&
+          isValidId(lineId) &&
+          isValidOrderLineItem(incoming()) &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) &&
+          (
+            (
+              incoming().itemCode == existing().itemCode &&
+              isOrderLockedStatus(get(/databases/$(database)/documents/orders/$(orderId)).data.status)
+            ) ||
+            (
+              exists(/databases/$(database)/documents/itemMaster/$(incoming().itemCode)) &&
+              get(/databases/$(database)/documents/itemMaster/$(incoming().itemCode)).data.isActive == true &&
+              get(/databases/$(database)/documents/itemMaster/$(incoming().itemCode)).data.itemSeries == get(/databases/$(database)/documents/orders/$(orderId)).data.series
+            )
+          ) &&
+          (
+            isSuperAdmin() ||
+            (
+              canAccessSalesOrder() &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid &&
+              (
+                isSalesAdmin() ||
+                (
+                  isActiveNonViewer() &&
+                  get(/databases/$(database)/documents/orders/$(orderId)).data.isLocked == false &&
+                  !isOrderLockedStatus(get(/databases/$(database)/documents/orders/$(orderId)).data.status)
+                )
+              )
+            )
+          );
+
+        allow delete: if isEmailVerified() &&
+          isValidId(orderId) &&
+          isValidId(lineId) &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) &&
+          (
+            isSuperAdmin() ||
+            (
+              canAccessSalesOrder() &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid &&
+              (
+                isSalesAdmin() ||
+                (
+                  isActiveNonViewer() &&
+                  get(/databases/$(database)/documents/orders/$(orderId)).data.isLocked == false &&
+                  !isOrderLockedStatus(get(/databases/$(database)/documents/orders/$(orderId)).data.status)
+                )
+              )
+            )
+          );
+      }
+    }
+
+    // --- /auditLogs/{logId} ---
+    match /auditLogs/{logId} {
+      allow get: if isSuperAdmin() || (
+        isEmailVerified() &&
+        isValidId(logId) &&
+        existing().actorUid == request.auth.uid
+      );
+
+      allow list: if isSuperAdmin() || (
+        isEmailVerified() &&
+        resource.data.actorUid == request.auth.uid
+      );
+
+      allow create: if isEmailVerified() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().actorEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        (isSuperAdmin() || isActiveVerifiedUser() || incoming().action == 'USER_CREATED_2FA');
+
+      allow update, delete: if false;
+    }
+
+    // --- /stockBalances/{itemCode} ---
+    match /stockBalances/{itemCode} {
+      allow get: if isSuperAdmin() || (isValidId(itemCode) && (canManageStock() || canAccessSalesOrder()));
+      allow list: if isSuperAdmin() || ((canManageStock() || canAccessSalesOrder()) && resource.data.itemCode >= '');
+
+      allow create: if isEmailVerified() &&
+        isValidId(itemCode) &&
+        isValidStockBalance(incoming()) &&
+        itemCode == incoming().itemCode &&
+        exists(/databases/$(database)/documents/itemMaster/$(itemCode)) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (canManageStock() || isSalesAdmin());
+
+      allow update: if isEmailVerified() &&
+        isValidId(itemCode) &&
+        isValidStockBalance(incoming()) &&
+        incoming().itemCode == existing().itemCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedByEmail == request.auth.token.email &&
+        incoming().updatedAt == request.time &&
+        (canManageStock() || isSalesAdmin());
+
+      allow delete: if isSuperAdmin() && isValidId(itemCode);
+    }
+
+    // --- /stockReservations/{reservationId} ---
+    match /stockReservations/{reservationId} {
+      allow read, write: if false;
+    }
+
+    // --- /stockMovements/{movementId} ---
+    match /stockMovements/{movementId} {
+      allow get: if isSuperAdmin() || (
+        isValidId(movementId) &&
+        (canManageStock() || isSalesAdmin()) &&
+        existing().actorUid == request.auth.uid
+      );
+      allow list: if isSuperAdmin() || (
+        (canManageStock() || isSalesAdmin()) &&
+        resource.data.actorUid == request.auth.uid
+      );
+
+      allow create: if isEmailVerified() &&
+        isValidId(movementId) &&
+        isValidStockMovement(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().actorEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        (canManageStock() || isSalesAdmin());
+
+      allow update, delete: if false;
+    }
+
+    // --- /stockItems/{stockKey} ---
+    match /stockItems/{stockKey} {
+      allow get: if isSuperAdmin() || (isValidId(stockKey) && (canManageStock() || canAccessSalesOrder()));
+      allow list: if isSuperAdmin() || ((canManageStock() || canAccessSalesOrder()) && resource.data.normalizedName >= '');
+
+      allow create: if isEmailVerified() &&
+        isValidId(stockKey) &&
+        isValidStockItem(incoming()) &&
+        stockKey == incoming().stockKey &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (canManageStock() || isSalesAdmin());
+
+      allow update: if isEmailVerified() &&
+        isValidId(stockKey) &&
+        isValidStockItem(incoming()) &&
+        incoming().stockKey == existing().stockKey &&
+        incoming().normalizedName == existing().normalizedName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedByEmail == request.auth.token.email &&
+        incoming().updatedAt == request.time &&
+        (canManageStock() || isSalesAdmin());
+
+      allow delete: if isSuperAdmin() && isValidId(stockKey);
+    }
+
+    // --- /stockUploadHistory/{uploadId} ---
+    match /stockUploadHistory/{uploadId} {
+      allow get: if isSuperAdmin() || (
+        isValidId(uploadId) &&
+        (canManageStock() || isSalesAdmin()) &&
+        existing().uploadedByUid == request.auth.uid
+      );
+      allow list: if isSuperAdmin() || (
+        (canManageStock() || isSalesAdmin()) &&
+        resource.data.uploadedByUid == request.auth.uid
+      );
+
+      allow create: if isEmailVerified() &&
+        isValidId(uploadId) &&
+        isValidStockUploadHistory(incoming()) &&
+        incoming().uploadedByUid == request.auth.uid &&
+        incoming().uploadedByEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        (canManageStock() || isSalesAdmin());
+
+      allow update, delete: if false;
+    }
+  }
+}

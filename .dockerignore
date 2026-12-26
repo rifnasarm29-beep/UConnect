@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.env
+.env.*
+!.env.example
+.portal-data
+.aistudio
+public/assets/aistudio
+*.log
+coverage
+firestore.rules.test.ts

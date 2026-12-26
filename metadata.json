@@ -1,0 +1,6 @@
+{
+  "name": "Vanguard OMS",
+  "description": "Enterprise Order Management System with two-step verification for user account creation, role-based access control, and Super User governance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
