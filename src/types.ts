@@ -123,7 +123,12 @@ export type AuditAction =
   | 'ORDER_DELIVERY_UPDATED'
   | 'ORDER_UPDATED'
   | 'ORDER_STATUS_CHANGED'
-  | 'ORDER_DELETED';
+  | 'ORDER_DELETED'
+  | 'OUTSTANDING_REPORT_UPLOADED'
+  | 'OUTSTANDING_REPORT_PUBLISHED'
+  | 'OUTSTANDING_REPORT_WITHDRAWN'
+  | 'OUTSTANDING_MAPPING_UPDATED'
+  | 'OUTSTANDING_SCHEMA_UPDATED';
 
 export interface UserAccount {
   id: string;
@@ -150,6 +155,9 @@ export interface UserAccount {
   canManageStock?: boolean;
   stockAccessUpdatedBy?: string;
   stockAccessUpdatedAt?: string;
+  canManageOutstanding?: boolean;
+  outstandingAccessUpdatedBy?: string;
+  outstandingAccessUpdatedAt?: string;
   primaryRegion?: RegionCode | '';
   authorizedRegions?: RegionCode[];
   regionAccessUpdatedBy?: string;
@@ -743,3 +751,244 @@ export const SPECIAL_ORDER_TAGS: string[] = [
   'Rush Delivery',
   'Hold for Approval',
 ];
+
+// ============================================================================
+// Customer Outstanding Report (TOTAL_RECEIVABLE_V1) & Schema Version Control
+// ============================================================================
+
+export type OutstandingSchemaStatus = 'pending_verification' | 'approved' | 'deprecated';
+
+export type OutstandingPublicationStatus =
+  | 'draft_validated'
+  | 'needs_review'
+  | 'published'
+  | 'superseded'
+  | 'withdrawn'
+  | 'rejected';
+
+export type OutstandingInvoiceStatus = 'Current' | 'Overdue' | 'Paid' | 'Credit Balance';
+
+export type OutstandingMatchMethod =
+  | 'dealer_id'
+  | 'customer_code'
+  | 'admin_mapping'
+  | 'exact_unique_name'
+  | 'unmatched';
+
+export type OutstandingMatchStatus = 'matched' | 'unmatched' | 'ambiguous';
+
+export interface OutstandingCompatibilityNote {
+  code: string;
+  severity: 'error' | 'warning' | 'info';
+  summary: string;
+  proposedCorrection?: string;
+}
+
+export interface OutstandingSchemaVersionRecord {
+  id: string;
+  schemaVersion: string;
+  formatId: string;
+  formatName: string;
+  module: string;
+  sourceTemplate: string;
+  sheetName: string;
+  status: OutstandingSchemaStatus;
+  isDefault: boolean;
+  schemaDefinition: Record<string, unknown>;
+  compatibilityNotes: OutstandingCompatibilityNote[];
+  approvedByEmail?: string;
+  approvedAt?: string | null;
+  createdByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OutstandingInvoiceRecord {
+  id: string;
+  reportVersionId: string;
+  rowIndex: number;
+  monthGroupLabel: string;
+  monthGroupDate: string | null;
+  dealerId: string;
+  customerCode: string;
+  customerName: string; // Original JSON Col B customerName
+  matchedCustomerAccountId: string;
+  regionCode: string;
+  assignedSalesExecUid: string;
+  assignedSalesExecEmail: string;
+  assignedSalesExecName: string;
+  assignedAsmName: string;
+  assignedAsmEmail: string;
+  matchStatus: OutstandingMatchStatus;
+  matchMethod: OutstandingMatchMethod;
+  invoiceNumber: string; // Original JSON Col C invoiceNumber (text)
+  invoiceDate: string | null; // ISO YYYY-MM-DD (derived from dd/mm/yyyy)
+  invoiceDateRaw: string; // Preserved dd/mm/yyyy display
+  deliveryDate: string | null; // Original JSON Col E
+  deliveryDateRaw: string;
+  pendingAmount: number; // Original JSON Col F
+  collectionDateGivenBySalesTeam: string; // Original JSON Col G (free text)
+  dueDate: string | null; // Original JSON Col H
+  dueDateRaw: string;
+  daysFromDeliveryDate: number | null; // Original JSON Col I
+  creditPeriodDays: number | null; // Original JSON Col J
+  salesPerson: string; // Original JSON Col K
+  remarks: string; // Original JSON Col L
+  collectedAmount: number | null; // Original JSON Col N
+  difference: number; // Original JSON Col O (pendingAmount - collectedAmount)
+  computedStatus: OutstandingInvoiceStatus;
+  overdueAmount: number;
+}
+
+export interface OutstandingImportIssueRecord {
+  id: string;
+  reportVersionId: string;
+  rowIndex: number;
+  issueType:
+    | 'schema_error'
+    | 'missing_field'
+    | 'duplicate_invoice'
+    | 'unmatched_customer'
+    | 'ambiguous_customer'
+    | 'invalid_amount'
+    | 'invalid_date'
+    | 'reconciliation_mismatch';
+  severity: 'error' | 'warning';
+  invoiceNumber: string;
+  sourceCustomerName: string;
+  fieldName: string;
+  message: string;
+  resolved: boolean;
+  resolutionNotes?: string;
+  createdAt: string;
+}
+
+export interface OutstandingCustomerMappingRecord {
+  id: string;
+  sourceCustomerName: string;
+  normalizedSourceName: string;
+  dealerId: string;
+  customerCode: string;
+  customerName: string;
+  notes: string;
+  verifiedByEmail: string;
+  verifiedAt: string;
+  isActive: boolean;
+}
+
+export interface OutstandingReconciliationSummary {
+  computedTotalPending: number;
+  computedTotalCollected: number;
+  computedTotalDifference: number;
+  reportedFooterTotal: number | null;
+  reportedFooterCollected: number | null;
+  reportedShortSupply: number | null;
+  reportedNonDelivery: number | null;
+  reportedToBeReceived: number | null;
+  reportedActualReceivable: number | null;
+  reportedTotalReceivable: number | null;
+  varianceAmount: number;
+  reconciled: boolean;
+  advisories: string[];
+}
+
+export interface OutstandingSidePanelData {
+  monthlyTotals?: Array<{ label: string; value: number }>;
+  reconciliation?: {
+    actualReceivable?: number | null;
+    shortSupply?: number | null;
+    nonDelivery?: number | null;
+    totalReceivable?: number | null;
+  };
+  ageingBuckets?: Array<{ label: string; amount?: number | null; count?: number | null }>;
+  salesPersonWiseOutstanding?: Array<{ salesPerson: string; pendingAmount: number }>;
+}
+
+export interface OutstandingReportVersionSummary {
+  id: string;
+  versionNumber: number;
+  schemaVersion: string;
+  formatId: string;
+  sourceFileName: string;
+  companyName: string;
+  reportPeriodLabel: string;
+  reportRunDate: string | null;
+  publicationStatus: OutstandingPublicationStatus;
+  isLatestPublished: boolean;
+  totalRows: number;
+  matchedRows: number;
+  unmatchedRows: number;
+  duplicateInvoiceCount: number;
+  invalidRowCount: number;
+  totalPendingAmount: number;
+  totalCollectedAmount: number;
+  totalDifferenceAmount: number;
+  reconciliationSummary: OutstandingReconciliationSummary;
+  sidePanel: OutstandingSidePanelData;
+  uploadedByEmail: string;
+  uploadedByName: string;
+  uploadedAt: string;
+  publishedByEmail?: string;
+  publishedByName?: string;
+  publishedAt?: string | null;
+  withdrawnByEmail?: string;
+  withdrawnAt?: string | null;
+  withdrawReason?: string;
+}
+
+export interface OutstandingAuditLogRecord {
+  id: string;
+  actorType: 'internal' | 'customer' | 'system';
+  actorUserId: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  reportVersionId: string;
+  schemaVersion: string;
+  targetCustomerCode: string;
+  ipAddress: string;
+  summary: string;
+  details: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export interface CustomerOutstandingKpis {
+  totalOutstandingBalance: number;
+  totalPendingAmount: number;
+  totalCollectedAmount: number;
+  totalOverdueAmount: number;
+  creditBalanceTotal: number;
+  outstandingInvoiceCount: number;
+  overdueInvoiceCount: number;
+  paidInvoiceCount: number;
+  latestReportDate: string | null;
+  reportPeriodLabel: string;
+  publishedAt: string | null;
+}
+
+export interface CustomerOutstandingResponse {
+  hasPublishedReport: boolean;
+  reportVersion: OutstandingReportVersionSummary | null;
+  historicalVersions: Array<{
+    id: string;
+    versionNumber: number;
+    reportPeriodLabel: string;
+    reportRunDate: string | null;
+    publishedAt: string | null;
+    isLatestPublished: boolean;
+  }>;
+  customer: {
+    customerCode: string;
+    dealerId: string;
+    customerName: string;
+    companyName: string;
+  };
+  kpis: CustomerOutstandingKpis;
+  invoices: OutstandingInvoiceRecord[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+  };
+}

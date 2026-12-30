@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   FlaskConical,
   Globe,
   KeyRound,
@@ -30,7 +31,11 @@ import {
 } from 'lucide-react';
 import { db } from '../lib/dbClient';
 import { recordAuditLog } from '../lib/audit';
-import { canAccessCustomerMasterModule, formatRoleLabel } from '../lib/permissions';
+import {
+  canAccessCustomerMasterModule,
+  canViewOutstandingModule,
+  formatRoleLabel,
+} from '../lib/permissions';
 import { normalizeCustomerRecord } from '../lib/validation';
 import {
   portalDeleteTestOrder,
@@ -50,6 +55,7 @@ import {
   type TestModeCustomerOption,
 } from '../lib/portalApi';
 import { CustomerPortalProfilePanel } from './CustomerPortalProfilePanel';
+import { OutstandingAdminPanel } from './OutstandingAdminPanel';
 import type { CustomerSessionState } from './CustomerPortalWorkspace';
 import {
   CUSTOMER_ORDER_STAGES,
@@ -78,7 +84,7 @@ interface CustomerPortalAdminViewProps {
   ) => void;
 }
 
-type AdminSubTab = 'orders' | 'customers' | 'notifications' | 'test_orders' | 'security';
+type AdminSubTab = 'orders' | 'customers' | 'outstanding' | 'notifications' | 'test_orders' | 'security';
 
 function isPreviewProxyUrl(url?: string): boolean {
   return /^https?:\/\/ais-(?:dev|pre)-/i.test((url || '').trim());
@@ -208,6 +214,7 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
   const canManageAccountStatus = isSuperAdmin || userProfile.role === 'manager';
   const canEditMaster = canAccessCustomerMasterModule(userProfile, isSuperAdmin);
   const canViewSecurity = isSuperAdmin || userProfile.role === 'manager';
+  const canViewOutstanding = canViewOutstandingModule(userProfile, isSuperAdmin);
 
   const loadTestOrders = useCallback(async () => {
     if (!isSuperAdmin) return;
@@ -990,6 +997,9 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
         {[
           { id: 'orders' as const, label: 'Customer Orders', icon: ClipboardList, badge: pendingReviewOrdersCount || undefined },
           { id: 'customers' as const, label: 'Customer Login Management', icon: Users, badge: (changeRequestedCount || pendingApprovalsCount) || undefined },
+          ...(canViewOutstanding
+            ? [{ id: 'outstanding' as const, label: 'Outstanding Reports', icon: FileSpreadsheet, badge: undefined }]
+            : []),
           { id: 'notifications' as const, label: 'Notifications', icon: Bell, badge: unreadNotifCount || undefined },
           ...(isSuperAdmin
             ? [{ id: 'test_orders' as const, label: 'Test Orders', icon: FlaskConical, badge: overview?.testOrdersCount || undefined }]
@@ -1946,6 +1956,11 @@ export const CustomerPortalAdminView: React.FC<CustomerPortalAdminViewProps> = (
             )}
           </div>
         </div>
+      )}
+
+      {/* ==================== SUB-TAB: OUTSTANDING REPORT MANAGEMENT ==================== */}
+      {subTab === 'outstanding' && canViewOutstanding && (
+        <OutstandingAdminPanel staffUser={staffUser} />
       )}
 
       {/* ==================== ORDER REVIEW MODAL ==================== */}

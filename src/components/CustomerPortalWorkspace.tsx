@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  CreditCard,
   FlaskConical,
   LayoutDashboard,
   LogOut,
@@ -22,6 +23,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { CustomerOutstandingPanel } from './CustomerOutstandingPanel';
 import { LogoMark } from './LogoMark';
 import { SearchableCombobox, type ComboboxOption } from './SearchableCombobox';
 import {
@@ -85,7 +87,7 @@ interface CustomerPortalWorkspaceProps {
   switchingTestCustomer?: boolean;
 }
 
-type PortalTab = 'dashboard' | 'place_order' | 'orders' | 'notifications' | 'account';
+type PortalTab = 'dashboard' | 'place_order' | 'orders' | 'outstanding' | 'notifications' | 'account';
 
 const DEFAULT_VISIBLE_ROWS = 5;
 const LINES_PER_PAGE = 25;
@@ -914,6 +916,7 @@ export const CustomerPortalWorkspace: React.FC<CustomerPortalWorkspaceProps> = (
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'place_order', label: 'Place Order', icon: ShoppingCart, badge: completedOrderLines.length || undefined },
     { id: 'orders', label: 'My Orders', icon: ClipboardList },
+    { id: 'outstanding', label: 'My Outstanding', icon: CreditCard },
     { id: 'notifications', label: 'Notifications', icon: Bell, badge: unreadCount || undefined },
     { id: 'account', label: 'My Account', icon: UserCheck },
   ];
@@ -1158,6 +1161,14 @@ export const CustomerPortalWorkspace: React.FC<CustomerPortalWorkspaceProps> = (
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Place NB Order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('outstanding')}
+                    className="px-4 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    My Outstanding
                   </button>
                 </div>
               </div>
@@ -2072,6 +2083,14 @@ export const CustomerPortalWorkspace: React.FC<CustomerPortalWorkspaceProps> = (
               </div>
             )}
           </div>
+        )}
+
+        {/* ==================== MY OUTSTANDING TAB ==================== */}
+        {activeTab === 'outstanding' && (
+          <CustomerOutstandingPanel
+            sessionToken={sessionToken}
+            onSessionExpired={handleApiError}
+          />
         )}
 
         {/* ==================== NOTIFICATIONS TAB ==================== */}

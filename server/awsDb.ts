@@ -127,6 +127,12 @@ const REQUIRED_TABLES = [
   'auth_otp_sessions',
   'password_recovery_requests',
   'auth_audit_logs',
+  'outstanding_schema_versions',
+  'outstanding_report_versions',
+  'outstanding_invoices',
+  'outstanding_customer_mappings',
+  'outstanding_import_issues',
+  'outstanding_audit_logs',
 ] as const;
 
 export interface UserSecurityStatusRecord {
@@ -597,6 +603,7 @@ export class AwsDatabaseService {
       recoveryRequests: Record<string, PasswordRecoveryRequestRecord>;
       authAuditLogs: AuthAuditLogRecord[];
     };
+    outstanding?: Record<string, unknown>;
   } = {
     tables: {},
     portalStore: null,
@@ -606,6 +613,7 @@ export class AwsDatabaseService {
       recoveryRequests: {},
       authAuditLogs: [],
     },
+    outstanding: undefined,
   };
   private initialized = false;
   private portalSaveChain: Promise<void> = Promise.resolve();
@@ -882,6 +890,7 @@ export class AwsDatabaseService {
             recoveryRequests?: Record<string, PasswordRecoveryRequestRecord>;
             authAuditLogs?: AuthAuditLogRecord[];
           };
+          outstanding?: Record<string, unknown>;
         };
         this.localData = {
           tables: parsed.tables || {},
@@ -894,6 +903,7 @@ export class AwsDatabaseService {
               ? parsed.authSecurity.authAuditLogs
               : [],
           },
+          outstanding: parsed.outstanding || undefined,
         };
       }
     } catch (err) {
@@ -911,6 +921,7 @@ export class AwsDatabaseService {
           recoveryRequests: {},
           authAuditLogs: [],
         },
+        outstanding: undefined,
       };
     }
   }
@@ -2310,6 +2321,22 @@ export class AwsDatabaseService {
       });
     }
     return out;
+  }
+
+  async getPgPool(): Promise<Pool | null> {
+    await this.init();
+    return this.pool;
+  }
+
+  async loadLocalOutstandingStore<T>(): Promise<T | null> {
+    await this.init();
+    return (this.localData.outstanding as T | undefined) || null;
+  }
+
+  async saveLocalOutstandingStore<T extends Record<string, unknown>>(next: T): Promise<void> {
+    await this.init();
+    this.localData.outstanding = next;
+    this.saveLocalStore();
   }
 
   generateDocId(): string {

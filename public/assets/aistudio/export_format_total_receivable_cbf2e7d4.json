@@ -1,0 +1,112 @@
+{
+  "exportFormat": {
+    "formatId": "TOTAL_RECEIVABLE_V1",
+    "formatName": "Total Receivable Report",
+    "module": "Finance / Sales Receivable",
+    "sourceTemplate": "Receivable_Format.xlsx",
+    "sheetName": "Total Receivable",
+    "status": "Pending Verification",
+    "description": "Invoice-level accounts receivable ageing report, grouped by month, with a company summary panel (monthly totals, reconciliation, sales-person-wise outstanding).",
+
+    "titleBlock": {
+      "location": "Q3:R4 (merged)",
+      "fields": [
+        { "field": "companyName", "value": "Ultra Aluminium (PVT) Ltd.", "source": "Static / Company Profile" },
+        { "field": "reportPeriodLabel", "example": "Sales Receivable (July, Aug, Sep, Oct, Nov, Dec 2026)", "source": "Derived from selected report period (first and last month in range)" }
+      ]
+    },
+
+    "dataTable": {
+      "headerRow": 2,
+      "dataStartRow": 3,
+      "columns": [
+        { "column": "B", "field": "customerName", "header": "Customer Name", "dataType": "text", "source": "Invoice Master", "notes": "Also used as the group header cell (first-of-month date) when the row is a month-break row." },
+        { "column": "C", "field": "invoiceNumber", "header": "Inv. Number", "dataType": "text", "source": "Invoice Master", "notes": "Stored as text in source; values observed as both numeric (e.g. 1267) and alphanumeric (e.g. 20260830U6). Keep as text to avoid truncation." },
+        { "column": "D", "field": "invoiceDate", "header": "Inv. Date", "dataType": "date", "format": "dd/mm/yyyy", "source": "Invoice Master", "notes": "Pending Verification: source workbook stores this inconsistently as text and as a true date in different rows. SOMS export should always write a true date value." },
+        { "column": "E", "field": "deliveryDate", "header": "Delivery date", "dataType": "date", "format": "dd/mm/yyyy", "source": "External lookup by Invoice Number against Premium / Non Brand delivery registers", "notes": "Pending Verification: the external 'Premium' and 'Non Brand' delivery registers are not part of the uploaded file. Confirm the equivalent data source in SOMS (likely the dispatch/delivery note)." },
+        { "column": "F", "field": "pendingAmount", "header": "Pending Amount", "dataType": "currency", "format": "#,##0.00", "source": "Invoice Master", "notes": "Outstanding invoice value." },
+        { "column": "G", "field": "collectionDateGivenBySalesTeam", "header": "Collection Date Given by Sales Team", "dataType": "text", "source": "Manual entry by Sales Executive / Sales Admin", "notes": "Free text in source file (e.g. 'Short Collection', 'This week Cash Deposit'); not a true date despite the header." },
+        { "column": "H", "field": "dueDate", "header": "Due Date", "dataType": "date", "format": "dd/mm/yyyy", "source": "Computed", "formula": "dueDate = deliveryDate + creditPeriodDays" },
+        { "column": "I", "field": "daysFromDeliveryDate", "header": "Days from Delivery Date", "dataType": "integer", "source": "Computed", "formula": "daysFromDeliveryDate = reportRunDate - deliveryDate" },
+        { "column": "J", "field": "creditPeriodDays", "header": "Credit Period (Days)", "dataType": "integer", "source": "External lookup by Customer Name against customer credit-term master", "notes": "Pending Verification: confirm this maps to the customer credit terms table in the Ultra Item/Customer Master." },
+        { "column": "K", "field": "salesPerson", "header": "Sales Person", "dataType": "text", "source": "External lookup by Customer Name against customer-to-sales-person assignment master", "notes": "Values combine SE name and team label, e.g. 'Dilantha ( Saleem )'. Pending Verification: confirm whether SOMS should store SE name and team as separate fields." },
+        { "column": "L", "field": "remarks", "header": "Remarks", "dataType": "text", "source": "Manual entry", "notes": "Free text, e.g. 'NR'." },
+        { "column": "M", "field": null, "header": null, "dataType": "spacer", "notes": "Blank spacer column, no data." },
+        { "column": "N", "field": "collectedAmount", "header": "Amount", "dataType": "currency", "format": "#,##0.00", "source": "External lookup by Invoice Number against per-sales-person collection sheets (observed: FAYAS, ASRY, Ravi, SALEEM, LASITHA, SHAHATH, CHAMARA, MAMTHOOH)", "notes": "Pending Verification: these are informal per-person collection logs outside the uploaded file. Confirm the equivalent collections/payment data source in SOMS (e.g. SAP incoming payment postings against the invoice)." },
+        { "column": "O", "field": "difference", "header": "Difference", "dataType": "currency", "format": "#,##0.00", "source": "Computed", "formula": "difference = pendingAmount - collectedAmount" }
+      ]
+    },
+
+    "grouping": {
+      "groupBy": "Calendar month",
+      "groupKeyColumn": "deliveryDate or invoiceDate month",
+      "status": "Pending Verification",
+      "notes": "In the source file, each month starts with a row where column B holds the 1st-of-month date (e.g. 1-Jul-2026) and columns N/O are 0; the last row of each month is followed by one blank separator row before the next month header. Confirm which date field (invoice date or delivery date) should drive the automatic grouping when this becomes a live export rather than a manually maintained sheet.",
+      "monthHeaderRowPattern": { "column_B": "first day of month (date)", "column_N": 0, "column_O": 0 },
+      "separatorRowPattern": "one fully blank row between the last data row of a month and the next month header row"
+    },
+
+    "footerSummary": {
+      "location": "Rows after the last data row (observed at rows 445-450)",
+      "status": "Pending Verification",
+      "notes": "Several footer lines reference external workbooks not included in the uploaded file ('Collected Payments', 'Non Delivery', 'MASTER'). Do not implement these as guessed formulas; confirm the SOMS/SAP equivalent data source for each with Sales Admin / Finance before building.",
+      "lines": [
+        { "label": "Total", "value": "SUM(pendingAmount) over all data rows" },
+        { "label": "Collected Payments", "source": "External 'Collected Payments' register", "status": "Pending Verification" },
+        { "label": "Short Supply", "source": "External 'Non Delivery' register (one cell)", "status": "Pending Verification" },
+        { "label": "Non Delivery", "source": "External 'Non Delivery' register (another cell)", "status": "Pending Verification" },
+        { "label": "To Be Received", "formula": "Total + Collected Payments + Non Delivery + Short Supply", "notes": "As written in the source file formula; does not net Collected Payments out, which looks unusual for a 'to be received' figure. Flag to Sales Admin for confirmation before reuse." }
+      ]
+    },
+
+    "sidePanel": {
+      "location": "Columns Q:R, rows 3-29",
+      "title": "Company summary / reconciliation panel",
+      "sections": [
+        {
+          "section": "Monthly totals",
+          "rows": "one row per month in the report period",
+          "fields": { "label": "month-end date (e.g. 26-Jul-2026)", "value": "SUM of Pending Amount for that month's data rows" },
+          "status": "Pending Verification",
+          "notes": "Source file hard-codes the row ranges per month (e.g. SUM(F4:F4), SUM(F7:F9)); a live export must compute these dynamically from the grouping boundaries instead."
+        },
+        {
+          "section": "Reconciliation",
+          "rows": [
+            { "label": "Actual Receivable", "formula": "SUM of all monthly totals" },
+            { "label": "Short Supply", "source": "Footer 'Short Supply' value" },
+            { "label": "Non Delivery", "source": "Footer 'Non Delivery' value" },
+            { "label": "Total Receivable", "formula": "Actual Receivable + Short Supply + Non Delivery" }
+          ]
+        },
+        {
+          "section": "Ageing buckets",
+          "rows": ["10-14 Days", "15-20 Days", "Above 21"],
+          "status": "Pending Verification",
+          "notes": "These labels exist in the template but have no working formula in the source file (appears unfinished/legacy). Confirm with Sales Admin whether to implement, and on which date field (Days from Delivery Date vs. Due Date) the buckets should be based, before including in the live export."
+        },
+        {
+          "section": "Sales-person-wise outstanding",
+          "rows": "one row per Sales Person value found in column K",
+          "formula": "SUMIF(salesPerson = this row's name, pendingAmount)",
+          "notes": "List of sales persons must be read dynamically (from the live Sales Person master), not hard-coded, since the source file lists 8 names (Dilantha, Asry, Fayas, Raviwarman, Chamara, Lasitha, Mamthooh, Sahath) that may change over time."
+        }
+      ]
+    },
+
+    "numberFormats": {
+      "currency": "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)",
+      "date": "dd/mm/yyyy;@",
+      "integerNoDecimals": "0"
+    },
+
+    "openQuestionsForSalesAdminApproval": [
+      "Confirm the live data source to replace the external 'Premium' / 'Non Brand' delivery-date lookup (column E).",
+      "Confirm the live data source to replace the external per-sales-person collection sheets (column N / 'Collected Payments').",
+      "Confirm the live data source for 'Short Supply' and 'Non Delivery' footer and side-panel figures.",
+      "Confirm which date field should drive automatic month grouping (Invoice Date or Delivery Date).",
+      "Confirm whether the unused ageing-bucket rows (10-14 Days / 15-20 Days / Above 21) should be built out for this export, and on which date basis.",
+      "Confirm whether 'Sales Person' should be split into separate SE-name and team fields in the export, since the source combines them as free text, e.g. 'Dilantha ( Saleem )'."
+    ]
+  }
+}

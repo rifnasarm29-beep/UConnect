@@ -302,7 +302,7 @@ async function startServer() {
         : 1;
   app.set('trust proxy', trustProxySetting);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, next: NextFunction) => {
     if (err && err.type === 'entity.parse.failed') {

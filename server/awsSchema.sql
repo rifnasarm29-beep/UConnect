@@ -249,3 +249,208 @@ CREATE INDEX IF NOT EXISTS idx_auth_audit_occurred ON auth_audit_logs (occurred_
 CREATE INDEX IF NOT EXISTS idx_auth_audit_user ON auth_audit_logs (user_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_auth_audit_type_status ON auth_audit_logs (activity_type, activity_status);
 
+-- ============================================================================
+-- Customer Outstanding Report Integration & Schema Version Control Tables
+-- Never exposed via the generic /api/db/* data gateway.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS outstanding_schema_versions (
+  id TEXT PRIMARY KEY,
+  schema_version TEXT NOT NULL UNIQUE,
+  format_id TEXT NOT NULL,
+  format_name TEXT NOT NULL,
+  module_name TEXT NOT NULL DEFAULT 'Finance / Sales Receivable',
+  source_template TEXT NOT NULL DEFAULT 'Receivable_Format.xlsx',
+  sheet_name TEXT NOT NULL DEFAULT 'Total Receivable',
+  status TEXT NOT NULL DEFAULT 'pending_verification'
+    CHECK (status IN ('pending_verification', 'approved', 'deprecated')),
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  schema_definition JSONB NOT NULL,
+  compatibility_notes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  approved_by_email TEXT NOT NULL DEFAULT '',
+  approved_at TIMESTAMPTZ NULL,
+  created_by_email TEXT NOT NULL DEFAULT 'system',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS outstanding_report_versions (
+  id TEXT PRIMARY KEY,
+  version_number INTEGER NOT NULL CHECK (version_number >= 1),
+  schema_version TEXT NOT NULL,
+  format_id TEXT NOT NULL,
+  source_file_name TEXT NOT NULL,
+  company_name TEXT NOT NULL DEFAULT 'Ultra Aluminium (PVT) Ltd.',
+  report_period_label TEXT NOT NULL DEFAULT '',
+  report_run_date DATE NULL,
+  publication_status TEXT NOT NULL DEFAULT 'draft_validated'
+    CHECK (publication_status IN ('draft_validated', 'needs_review', 'published', 'superseded', 'withdrawn', 'rejected')),
+  is_latest_published BOOLEAN NOT NULL DEFAULT FALSE,
+  title_block JSONB NOT NULL DEFAULT '{}'::jsonb,
+  grouping_meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+  footer_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+  side_panel JSONB NOT NULL DEFAULT '{}'::jsonb,
+  validation_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+  reconciliation_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+  total_rows INTEGER NOT NULL DEFAULT 0,
+  matched_rows INTEGER NOT NULL DEFAULT 0,
+  unmatched_rows INTEGER NOT NULL DEFAULT 0,
+  duplicate_invoice_count INTEGER NOT NULL DEFAULT 0,
+  invalid_row_count INTEGER NOT NULL DEFAULT 0,
+  total_pending_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  total_collected_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  total_difference_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  uploaded_by_uid TEXT NOT NULL DEFAULT '',
+  uploaded_by_email TEXT NOT NULL DEFAULT '',
+  uploaded_by_name TEXT NOT NULL DEFAULT '',
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  published_by_uid TEXT NOT NULL DEFAULT '',
+  published_by_email TEXT NOT NULL DEFAULT '',
+  published_by_name TEXT NOT NULL DEFAULT '',
+  published_at TIMESTAMPTZ NULL,
+  withdrawn_by_email TEXT NOT NULL DEFAULT '',
+  withdrawn_at TIMESTAMPTZ NULL,
+  withdraw_reason TEXT NOT NULL DEFAULT '',
+  raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outstanding_one_latest_published
+  ON outstanding_report_versions (is_latest_published)
+  WHERE is_latest_published = TRUE;
+CREATE INDEX IF NOT EXISTS idx_outstanding_reports_status
+  ON outstanding_report_versions (publication_status, version_number DESC);
+
+CREATE TABLE IF NOT EXISTS outstanding_invoices (
+  id TEXT PRIMARY KEY,
+  report_version_id TEXT NOT NULL REFERENCES outstanding_report_versions(id) ON DELETE CASCADE,
+  row_index INTEGER NOT NULL DEFAULT 0,
+  month_group_label TEXT NOT NULL DEFAULT '',
+  month_group_date DATE NULL,
+  dealer_id TEXT NOT NULL DEFAULT '',
+  customer_code TEXT NOT NULL DEFAULT '',
+  source_customer_name TEXT NOT NULL,
+  matched_customer_account_id TEXT NOT NULL DEFAULT '',
+  region_code TEXT NOT NULL DEFAULT '',
+  assigned_sales_exec_uid TEXT NOT NULL DEFAULT '',
+  assigned_sales_exec_email TEXT NOT NULL DEFAULT '',
+  assigned_sales_exec_name TEXT NOT NULL DEFAULT '',
+  assigned_asm_name TEXT NOT NULL DEFAULT '',
+  assigned_asm_email TEXT NOT NULL DEFAULT '',
+  match_status TEXT NOT NULL DEFAULT 'unmatched'
+    CHECK (match_status IN ('matched', 'unmatched', 'ambiguous')),
+  match_method TEXT NOT NULL DEFAULT 'unmatched'
+    CHECK (match_method IN ('dealer_id', 'customer_code', 'admin_mapping', 'exact_unique_name', 'unmatched')),
+  invoice_number TEXT NOT NULL,
+  invoice_date DATE NULL,
+  invoice_date_raw TEXT NOT NULL DEFAULT '',
+  delivery_date DATE NULL,
+  delivery_date_raw TEXT NOT NULL DEFAULT '',
+  pending_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  collection_date_given_by_sales_team TEXT NOT NULL DEFAULT '',
+  due_date DATE NULL,
+  due_date_raw TEXT NOT NULL DEFAULT '',
+  days_from_delivery_date INTEGER NULL,
+  credit_period_days INTEGER NULL,
+  sales_person TEXT NOT NULL DEFAULT '',
+  remarks TEXT NOT NULL DEFAULT '',
+  collected_amount NUMERIC(18, 2) NULL,
+  difference_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  computed_status TEXT NOT NULL DEFAULT 'Current'
+    CHECK (computed_status IN ('Current', 'Overdue', 'Paid', 'Credit Balance')),
+  overdue_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,
+  raw_row JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (report_version_id, invoice_number)
+);
+CREATE INDEX IF NOT EXISTS idx_outstanding_inv_version_cust
+  ON outstanding_invoices (report_version_id, customer_code);
+CREATE INDEX IF NOT EXISTS idx_outstanding_inv_dealer
+  ON outstanding_invoices (dealer_id, invoice_number);
+CREATE INDEX IF NOT EXISTS idx_outstanding_inv_due_date
+  ON outstanding_invoices (report_version_id, due_date);
+CREATE INDEX IF NOT EXISTS idx_outstanding_inv_region
+  ON outstanding_invoices (report_version_id, region_code);
+
+CREATE TABLE IF NOT EXISTS outstanding_customer_mappings (
+  id TEXT PRIMARY KEY,
+  source_customer_name TEXT NOT NULL,
+  normalized_source_name TEXT NOT NULL UNIQUE,
+  dealer_id TEXT NOT NULL,
+  customer_code TEXT NOT NULL,
+  customer_name TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  verified_by_email TEXT NOT NULL DEFAULT '',
+  verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_outstanding_cust_map_code
+  ON outstanding_customer_mappings (customer_code, is_active);
+
+CREATE TABLE IF NOT EXISTS outstanding_import_issues (
+  id TEXT PRIMARY KEY,
+  report_version_id TEXT NOT NULL REFERENCES outstanding_report_versions(id) ON DELETE CASCADE,
+  row_index INTEGER NOT NULL DEFAULT 0,
+  issue_type TEXT NOT NULL CHECK (
+    issue_type IN (
+      'schema_error',
+      'missing_field',
+      'duplicate_invoice',
+      'unmatched_customer',
+      'ambiguous_customer',
+      'invalid_amount',
+      'invalid_date',
+      'reconciliation_mismatch'
+    )
+  ),
+  severity TEXT NOT NULL CHECK (severity IN ('error', 'warning')),
+  invoice_number TEXT NOT NULL DEFAULT '',
+  source_customer_name TEXT NOT NULL DEFAULT '',
+  field_name TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL,
+  resolved BOOLEAN NOT NULL DEFAULT FALSE,
+  resolution_notes TEXT NOT NULL DEFAULT '',
+  raw_row JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_outstanding_issues_version
+  ON outstanding_import_issues (report_version_id, severity, resolved);
+
+CREATE TABLE IF NOT EXISTS outstanding_audit_logs (
+  id TEXT PRIMARY KEY,
+  actor_type TEXT NOT NULL CHECK (actor_type IN ('internal', 'customer', 'system')),
+  actor_user_id TEXT NOT NULL DEFAULT '',
+  actor_email TEXT NOT NULL DEFAULT '',
+  actor_role TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  report_version_id TEXT NOT NULL DEFAULT '',
+  schema_version TEXT NOT NULL DEFAULT '',
+  target_customer_code TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_outstanding_audit_occurred
+  ON outstanding_audit_logs (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_outstanding_audit_version
+  ON outstanding_audit_logs (report_version_id, occurred_at DESC);
+
+CREATE OR REPLACE FUNCTION prevent_outstanding_audit_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'Outstanding audit logs are immutable and cannot be updated or deleted.';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_outstanding_audit_logs_immutable ON outstanding_audit_logs;
+CREATE TRIGGER trg_outstanding_audit_logs_immutable
+  BEFORE UPDATE OR DELETE ON outstanding_audit_logs
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_outstanding_audit_mutation();
+

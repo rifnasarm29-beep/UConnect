@@ -6,6 +6,8 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import nodemailer from 'nodemailer';
 import { verifyBearerStaffIdentity, type AwsAuthConfig } from './awsAuth.ts';
 import type { AwsDatabaseService } from './awsDb.ts';
+import type { CustomerDirectoryLookupEntry } from './outstandingEngine.ts';
+import { mountOutstandingRoutes } from './outstandingRoutes.ts';
 
 export type RegionCode = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7';
 export const REGION_CODES: RegionCode[] = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'];
@@ -300,6 +302,7 @@ export interface InternalAuthContext {
   primaryRegion: RegionCode | '';
   authorizedRegions: RegionCode[];
   canAccessSalesOrder: boolean;
+  canManageOutstanding?: boolean;
 }
 
 export interface PortalRoutesConfig {
@@ -1190,6 +1193,10 @@ export function mountPortalRoutes(app: Express, cfg: PortalRoutesConfig) {
         typeof explicitSales === 'boolean'
           ? explicitSales
           : role === 'manager' || role === 'asm' || role === 'operator';
+      const canManageOutstanding =
+        typeof fields.canManageOutstanding === 'boolean'
+          ? fields.canManageOutstanding
+          : role === 'manager';
 
       return {
         ok: true,
@@ -1202,6 +1209,7 @@ export function mountPortalRoutes(app: Express, cfg: PortalRoutesConfig) {
           primaryRegion,
           authorizedRegions,
           canAccessSalesOrder,
+          canManageOutstanding,
         },
       };
     } catch {
@@ -4657,4 +4665,125 @@ export function mountPortalRoutes(app: Express, cfg: PortalRoutesConfig) {
     saveStore();
     res.json({ ok: true, settings: store.settings });
   });
+
+  if (cfg.awsDb) {
+    mountOutstandingRoutes(app, {
+      baseDir: cfg.baseDir,
+      awsDb: cfg.awsDb,
+      requireCustomerAuth: (req) => {
+        ensureStoreLoaded();
+        const r = requireCustomerAuth(req);
+        if (r.ok === false) return { ok: false, status: r.status, error: r.error };
+        return {
+          ok: true,
+          customer: {
+            customerAccountId: r.customer.customerAccountId,
+            customerCode: r.customer.customerCode,
+            customerName: r.customer.customerName,
+            companyName: r.customer.companyName,
+          },
+          sid: r.sid,
+          sessionType: r.sessionType,
+        };
+      },
+      requireInternalAuth: async (req) => {
+        ensureStoreLoaded();
+        return requireInternalAuth(req);
+      },
+      canInternalUserSeeRecord,
+      getSyncedAndMasterCustomerDirectory: async () => {
+        ensureStoreLoaded();
+        const byCode = new Map<string, CustomerDirectoryLookupEntry>();
+
+        // 1. Live customer_master table from AWS DB
+        if (cfg.awsDb) {
+          const masterRows = await cfg.awsDb.queryCollection({ collectionPath: 'customerMaster' }).catch(() => []);
+          for (const rec of masterRows) {
+            const d = rec.data || {};
+            const dealerId = normalizeCode(d.dealerId || d.customerCode);
+            if (!dealerId) continue;
+            const customerName = String(d.dealerName || d.customerName || '').trim();
+            const businessName = String(d.businessName || customerName).trim();
+            byCode.set(dealerId, {
+              customerCode: dealerId,
+              dealerId,
+              customerName,
+              businessName,
+              matchedCustomerAccountId: `CUST-${dealerId}`,
+              regionCode: normalizeRegion(d.region),
+              assignedSalesExecUid: String(d.assignedSalesExecUid || '').trim(),
+              assignedSalesExecEmail: String(d.assignedSalesExecEmail || '').trim(),
+              assignedSalesExecName: String(d.assignedSalesExecName || '').trim(),
+              assignedAsmName: String(d.asm || '').trim(),
+              assignedAsmEmail: '',
+            });
+          }
+        }
+
+        // 2. Synced Customer Master & Portal Customer Accounts
+        for (const sc of Object.values(store.syncedCustomers)) {
+          const dealerId = normalizeCode(sc.dealerId);
+          if (!dealerId) continue;
+          const prev = byCode.get(dealerId);
+          byCode.set(dealerId, {
+            customerCode: dealerId,
+            dealerId,
+            customerName: sc.dealerName || prev?.customerName || '',
+            businessName: sc.businessName || sc.dealerName || prev?.businessName || '',
+            matchedCustomerAccountId: prev?.matchedCustomerAccountId || `CUST-${dealerId}`,
+            regionCode: normalizeRegion(sc.region) || prev?.regionCode || '',
+            assignedSalesExecUid: sc.assignedSalesExecUid || prev?.assignedSalesExecUid || '',
+            assignedSalesExecEmail: sc.assignedSalesExecEmail || prev?.assignedSalesExecEmail || '',
+            assignedSalesExecName: sc.assignedSalesExecName || prev?.assignedSalesExecName || '',
+            assignedAsmName: sc.asm || prev?.assignedAsmName || '',
+            assignedAsmEmail: prev?.assignedAsmEmail || '',
+          });
+        }
+
+        for (const pc of Object.values(store.customers)) {
+          const dealerId = normalizeCode(pc.customerCode);
+          if (!dealerId) continue;
+          const prev = byCode.get(dealerId);
+          byCode.set(dealerId, {
+            customerCode: dealerId,
+            dealerId,
+            customerName: pc.customerName || prev?.customerName || '',
+            businessName: pc.companyName || pc.customerName || prev?.businessName || '',
+            matchedCustomerAccountId: pc.customerAccountId,
+            regionCode: normalizeRegion(pc.region) || prev?.regionCode || '',
+            assignedSalesExecUid: pc.assignedSalesExecUid || prev?.assignedSalesExecUid || '',
+            assignedSalesExecEmail: pc.assignedSalesExecEmail || prev?.assignedSalesExecEmail || '',
+            assignedSalesExecName: pc.assignedSalesExecName || prev?.assignedSalesExecName || '',
+            assignedAsmName: pc.assignedAsmName || prev?.assignedAsmName || '',
+            assignedAsmEmail: pc.assignedAsmEmail || prev?.assignedAsmEmail || '',
+          });
+        }
+
+        return Array.from(byCode.values()).sort((a, b) => a.dealerId.localeCompare(b.dealerId));
+      },
+      getClientIp,
+      pushSecurityLog,
+      notifyCustomersReportPublished: (customerCodes, versionNumber, periodLabel) => {
+        ensureStoreLoaded();
+        const codeSet = new Set(customerCodes.map((c) => normalizeCode(c)).filter(Boolean));
+        let notified = false;
+        for (const acc of Object.values(store.customers)) {
+          if (acc.accountStatus === 'active' && codeSet.has(normalizeCode(acc.customerCode))) {
+            pushNotification({
+              audience: 'customer',
+              customerAccountId: acc.customerAccountId,
+              type: 'payment_update',
+              title: `Outstanding Report v${versionNumber} Published`,
+              message: `Updated outstanding statement${periodLabel ? ` (${periodLabel})` : ''} is now available under My Outstanding.`,
+              relatedRef: `OUT-V${versionNumber}`,
+            });
+            notified = true;
+          }
+        }
+        if (notified) saveStore();
+      },
+      savePortalStore: saveStore,
+    });
+  }
 }
+

@@ -65,7 +65,10 @@ export function resolveAuthorizedRegions(
 }
 
 export function canAccessCustomerPortalAdmin(
-  user: Pick<UserAccount, 'role' | 'accountStatus' | 'twoFactorVerified' | 'canAccessSalesOrder' | 'email'>,
+  user: Pick<
+    UserAccount,
+    'role' | 'accountStatus' | 'twoFactorVerified' | 'canAccessSalesOrder' | 'canManageOutstanding' | 'email'
+  >,
   isSuperAdmin: boolean
 ): boolean {
   if (isSuperAdmin) return true;
@@ -75,7 +78,8 @@ export function canAccessCustomerPortalAdmin(
     user.role === 'asm' ||
     user.role === 'operator' ||
     user.role === 'master_user' ||
-    user.canAccessSalesOrder === true
+    user.canAccessSalesOrder === true ||
+    user.canManageOutstanding === true
   );
 }
 
@@ -141,6 +145,28 @@ export function canCreateOrEditSalesOrders(
 ): boolean {
   if (isSuperAdmin) return true;
   return canAccessSalesOrderModule(user, false) && user.role !== 'viewer';
+}
+
+export function canViewOutstandingModule(
+  user: Pick<UserAccount, 'role' | 'accountStatus' | 'twoFactorVerified' | 'canManageOutstanding' | 'canAccessSalesOrder' | 'email'>,
+  isSuperAdmin: boolean
+): boolean {
+  if (isSuperAdmin) return true;
+  if (user.accountStatus !== 'active' || !user.twoFactorVerified) return false;
+  if (user.canManageOutstanding === true) return true;
+  return user.role === 'manager' || user.role === 'asm' || user.role === 'operator';
+}
+
+export function canManageOutstandingModule(
+  user: Pick<UserAccount, 'role' | 'accountStatus' | 'twoFactorVerified' | 'canManageOutstanding' | 'email'>,
+  isSuperAdmin: boolean
+): boolean {
+  if (isSuperAdmin) return true;
+  if (user.accountStatus !== 'active' || !user.twoFactorVerified) return false;
+  if (typeof user.canManageOutstanding === 'boolean') {
+    return user.canManageOutstanding && user.role !== 'viewer';
+  }
+  return user.role === 'manager';
 }
 
 export function getDefaultPermissionsForRole(role: UserRole): {
