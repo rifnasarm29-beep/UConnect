@@ -23,6 +23,7 @@ import { apiFetch } from '../lib/apiUrl';
 import { getActiveBearerToken } from '../lib/awsAuthClient';
 import { recordAuditLog, recordAuditLogsBatch } from '../lib/audit';
 import { db, handleDatabaseError, OperationType } from '../lib/dbClient';
+import { AuthHistoryPanel } from './AuthHistoryPanel';
 import {
   formatRoleLabel,
   getDefaultPermissionsForRole,
@@ -1437,6 +1438,9 @@ export const SuperUserConsole: React.FC<SuperUserConsoleProps> = ({
           </div>
         )}
       </div>
+
+      {/* Super User Authentication & Password Recovery History */}
+      {isDesignatedSuperAdmin && <AuthHistoryPanel />}
     </div>
   );
 };

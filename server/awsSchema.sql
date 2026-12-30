@@ -178,3 +178,74 @@ CREATE TABLE IF NOT EXISTS portal_store (
   data JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ============================================================================
+-- Server-only Authentication Security, OTP, Recovery & Immutable Audit Tables
+-- Never exposed via the generic /api/db/* data gateway.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS user_security_status (
+  user_id TEXT PRIMARY KEY,
+  failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ NULL,
+  token_version INTEGER NOT NULL DEFAULT 1,
+  sessions_invalidated_at TIMESTAMPTZ NULL,
+  last_login_at TIMESTAMPTZ NULL,
+  last_password_changed_at TIMESTAMPTZ NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS auth_otp_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('login_2fa', 'password_reset')),
+  otp_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  resend_available_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ NULL,
+  invalidated_at TIMESTAMPTZ NULL,
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_auth_otp_user_purpose ON auth_otp_sessions (user_id, purpose, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_otp_expires ON auth_otp_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS password_recovery_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NULL,
+  identifier TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  otp_session_id TEXT NULL,
+  reset_proof_hash TEXT NULL,
+  proof_expires_at TIMESTAMPTZ NULL,
+  verified_at TIMESTAMPTZ NULL,
+  completed_at TIMESTAMPTZ NULL,
+  invalidated_at TIMESTAMPTZ NULL,
+  status TEXT NOT NULL DEFAULT 'initiated' CHECK (status IN ('initiated', 'otp_verified', 'completed', 'invalidated', 'expired')),
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_pwd_recovery_user ON password_recovery_requests (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT '',
+  user_name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  activity_type TEXT NOT NULL,
+  activity_status TEXT NOT NULL CHECK (activity_status IN ('Success', 'Failed')),
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  ip_address TEXT NOT NULL DEFAULT '',
+  device_browser TEXT NOT NULL DEFAULT '',
+  remarks TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_occurred ON auth_audit_logs (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_user ON auth_audit_logs (user_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_type_status ON auth_audit_logs (activity_type, activity_status);
+

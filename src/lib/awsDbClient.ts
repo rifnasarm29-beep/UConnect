@@ -4,7 +4,7 @@ import {
   createBackendUnreachableError,
   parseApiJson,
 } from './apiUrl.ts';
-import { getActiveBearerToken } from './awsAuthClient.ts';
+import { getActiveBearerToken, invalidateLocalSession } from './awsAuthClient.ts';
 
 export type DocumentData = Record<string, any>;
 
@@ -210,6 +210,11 @@ async function dbPost<T>(endpoint: string, body: Record<string, unknown>): Promi
       }
       const json = await parseApiJson<T>(res, endpoint);
       if (!res.ok) {
+        if (res.status === 401 && token) {
+          invalidateLocalSession(
+            json.error || 'Your session has expired or been invalidated. Please sign in again.'
+          );
+        }
         throw new Error(json.error || `Database request failed (${res.status}).`);
       }
       return json;

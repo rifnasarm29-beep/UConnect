@@ -123,7 +123,115 @@ const REQUIRED_TABLES = [
   'audit_logs',
   'health_checks',
   'portal_store',
+  'user_security_status',
+  'auth_otp_sessions',
+  'password_recovery_requests',
+  'auth_audit_logs',
 ] as const;
+
+export interface UserSecurityStatusRecord {
+  userId: string;
+  failedLoginAttempts: number;
+  lockedUntil: string | null;
+  tokenVersion: number;
+  sessionsInvalidatedAt: string | null;
+  lastLoginAt: string | null;
+  lastPasswordChangedAt: string | null;
+  updatedAt: string;
+}
+
+export type OtpPurpose = 'login_2fa' | 'password_reset';
+
+export interface AuthOtpSessionRecord {
+  id: string;
+  userId: string;
+  email: string;
+  purpose: OtpPurpose;
+  otpHash: string;
+  expiresAt: string;
+  attempts: number;
+  maxAttempts: number;
+  resendAvailableAt: string;
+  consumedAt: string | null;
+  invalidatedAt: string | null;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+}
+
+export type PasswordRecoveryStatus = 'initiated' | 'otp_verified' | 'completed' | 'invalidated' | 'expired';
+
+export interface PasswordRecoveryRequestRecord {
+  id: string;
+  userId: string | null;
+  identifier: string;
+  email: string;
+  otpSessionId: string | null;
+  resetProofHash: string | null;
+  proofExpiresAt: string | null;
+  verifiedAt: string | null;
+  completedAt: string | null;
+  invalidatedAt: string | null;
+  status: PasswordRecoveryStatus;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthAuditLogRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  email: string;
+  activityType: string;
+  activityStatus: 'Success' | 'Failed';
+  occurredAt: string;
+  ipAddress: string;
+  deviceBrowser: string;
+  remarks: string;
+}
+
+export interface AuthAuditQueryFilters {
+  search?: string;
+  activityType?: string;
+  status?: 'Success' | 'Failed' | '';
+  dateFrom?: string; // YYYY-MM-DD in Sri Lanka UTC+05:30
+  dateTo?: string;   // YYYY-MM-DD in Sri Lanka UTC+05:30
+  userId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AuthAuditQueryResult {
+  logs: AuthAuditLogRecord[];
+  total: number;
+  kpis: {
+    totalSuccessfulLogins: number;
+    totalFailedLogins: number;
+    totalPasswordResets: number;
+  };
+}
+
+function sanitizeAuditRemarks(raw: string): string {
+  return String(raw || '')
+    .replace(/\b(password|otp|code|token|hash|secret|key)\s*[:=]\s*\S+/gi, '$1=[REDACTED]')
+    .replace(/scrypt\$[^\s]+/gi, '[REDACTED_HASH]')
+    .trim()
+    .slice(0, 500);
+}
+
+function sriLankaDayStartUtcIso(dateYmd: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) return null;
+  const d = new Date(`${dateYmd}T00:00:00+05:30`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function sriLankaDayEndUtcIso(dateYmd: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) return null;
+  const d = new Date(`${dateYmd}T23:59:59.999+05:30`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
 
 export const DEFAULT_AURORA_CLUSTER_ARN = 'arn:aws:rds:ap-south-1:767274018938:cluster:database-1';
 
@@ -483,7 +591,22 @@ export class AwsDatabaseService {
   private localData: {
     tables: Record<string, Record<string, Record<string, unknown>>>;
     portalStore: Record<string, unknown> | null;
-  } = { tables: {}, portalStore: null };
+    authSecurity: {
+      securityStatus: Record<string, UserSecurityStatusRecord>;
+      otpSessions: Record<string, AuthOtpSessionRecord>;
+      recoveryRequests: Record<string, PasswordRecoveryRequestRecord>;
+      authAuditLogs: AuthAuditLogRecord[];
+    };
+  } = {
+    tables: {},
+    portalStore: null,
+    authSecurity: {
+      securityStatus: {},
+      otpSessions: {},
+      recoveryRequests: {},
+      authAuditLogs: [],
+    },
+  };
   private initialized = false;
   private portalSaveChain: Promise<void> = Promise.resolve();
   private baseDir: string;
@@ -753,10 +876,24 @@ export class AwsDatabaseService {
         const parsed = JSON.parse(raw) as {
           tables?: Record<string, Record<string, Record<string, unknown>>>;
           portalStore?: Record<string, unknown> | null;
+          authSecurity?: {
+            securityStatus?: Record<string, UserSecurityStatusRecord>;
+            otpSessions?: Record<string, AuthOtpSessionRecord>;
+            recoveryRequests?: Record<string, PasswordRecoveryRequestRecord>;
+            authAuditLogs?: AuthAuditLogRecord[];
+          };
         };
         this.localData = {
           tables: parsed.tables || {},
           portalStore: parsed.portalStore || null,
+          authSecurity: {
+            securityStatus: parsed.authSecurity?.securityStatus || {},
+            otpSessions: parsed.authSecurity?.otpSessions || {},
+            recoveryRequests: parsed.authSecurity?.recoveryRequests || {},
+            authAuditLogs: Array.isArray(parsed.authSecurity?.authAuditLogs)
+              ? parsed.authSecurity.authAuditLogs
+              : [],
+          },
         };
       }
     } catch (err) {
@@ -765,7 +902,16 @@ export class AwsDatabaseService {
         return;
       }
       console.error('Failed to read local AWS store, starting clean:', err);
-      this.localData = { tables: {}, portalStore: null };
+      this.localData = {
+        tables: {},
+        portalStore: null,
+        authSecurity: {
+          securityStatus: {},
+          otpSessions: {},
+          recoveryRequests: {},
+          authAuditLogs: [],
+        },
+      };
     }
   }
 
@@ -1200,6 +1346,732 @@ export class AwsDatabaseService {
     };
     this.localData.tables.users[uid] = { ...prev, passwordHash };
     this.saveLocalStore();
+  }
+
+  async findUserByEmailOrUsername(
+    identifier: string
+  ): Promise<{ id: string; data: Record<string, unknown>; passwordHash: string } | null> {
+    await this.init();
+    const clean = identifier.trim().toLowerCase();
+    if (!clean) return null;
+
+    if (clean.includes('@')) {
+      return this.getUserPasswordRecordByEmail(clean);
+    }
+
+    if (this.pool) {
+      const res = await this.pool.query<{
+        id: string;
+        data: Record<string, unknown>;
+        password_hash: string;
+      }>(
+        `SELECT id, data, password_hash
+         FROM users
+         WHERE LOWER(COALESCE(data->>'username', '')) = $1
+            OR LOWER(COALESCE(data->>'employeeId', '')) = $1
+            OR LOWER(display_name) = $1
+            OR LOWER(SPLIT_PART(email, '@', 1)) = $1
+         ORDER BY (COALESCE(password_hash, '') LIKE 'scrypt$%') DESC, updated_at DESC
+         LIMIT 1`,
+        [clean]
+      );
+      if (!res.rows[0]) return null;
+      return {
+        id: res.rows[0].id,
+        data: res.rows[0].data,
+        passwordHash: res.rows[0].password_hash || String(res.rows[0].data?.passwordHash || ''),
+      };
+    }
+
+    const usersTable = this.localData.tables.users || {};
+    let fallback: { id: string; data: Record<string, unknown>; passwordHash: string } | null = null;
+    for (const [id, data] of Object.entries(usersTable)) {
+      const emailLocal = String(data.email || '').trim().toLowerCase().split('@')[0] || '';
+      const username = String(data.username || '').trim().toLowerCase();
+      const employeeId = String(data.employeeId || '').trim().toLowerCase();
+      const displayName = String(data.displayName || '').trim().toLowerCase();
+      if (username === clean || employeeId === clean || displayName === clean || emailLocal === clean) {
+        const pwdHash = String(data.passwordHash || '');
+        const candidate = { id, data: { ...data }, passwordHash: pwdHash };
+        if (pwdHash.startsWith('scrypt$')) return candidate;
+        if (!fallback) fallback = candidate;
+      }
+    }
+    return fallback;
+  }
+
+  async getUserSecurityStatus(userId: string): Promise<UserSecurityStatusRecord> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    if (this.pool) {
+      const res = await this.pool.query<{
+        user_id: string;
+        failed_login_attempts: number;
+        locked_until: Date | string | null;
+        token_version: number;
+        sessions_invalidated_at: Date | string | null;
+        last_login_at: Date | string | null;
+        last_password_changed_at: Date | string | null;
+        updated_at: Date | string;
+      }>('SELECT * FROM user_security_status WHERE user_id = $1', [userId]);
+      const row = res.rows[0];
+      if (!row) {
+        return {
+          userId,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          tokenVersion: 1,
+          sessionsInvalidatedAt: null,
+          lastLoginAt: null,
+          lastPasswordChangedAt: null,
+          updatedAt: nowIso,
+        };
+      }
+      const toIso = (v: Date | string | null) =>
+        v ? (v instanceof Date ? v.toISOString() : new Date(v).toISOString()) : null;
+      return {
+        userId: row.user_id,
+        failedLoginAttempts: Number(row.failed_login_attempts || 0),
+        lockedUntil: toIso(row.locked_until),
+        tokenVersion: Math.max(1, Number(row.token_version || 1)),
+        sessionsInvalidatedAt: toIso(row.sessions_invalidated_at),
+        lastLoginAt: toIso(row.last_login_at),
+        lastPasswordChangedAt: toIso(row.last_password_changed_at),
+        updatedAt: toIso(row.updated_at) || nowIso,
+      };
+    }
+
+    const existing = this.localData.authSecurity.securityStatus[userId];
+    if (existing) return { ...existing };
+    return {
+      userId,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      tokenVersion: 1,
+      sessionsInvalidatedAt: null,
+      lastLoginAt: null,
+      lastPasswordChangedAt: null,
+      updatedAt: nowIso,
+    };
+  }
+
+  async upsertUserSecurityStatus(
+    userId: string,
+    patch: Partial<{
+      failedLoginAttempts: number;
+      lockedUntil: string | null;
+      tokenVersion: number;
+      sessionsInvalidatedAt: string | null;
+      lastLoginAt: string | null;
+      lastPasswordChangedAt: string | null;
+    }>
+  ): Promise<UserSecurityStatusRecord> {
+    await this.init();
+    const current = await this.getUserSecurityStatus(userId);
+    const nowIso = new Date().toISOString();
+    const next: UserSecurityStatusRecord = {
+      userId,
+      failedLoginAttempts:
+        patch.failedLoginAttempts !== undefined ? Math.max(0, patch.failedLoginAttempts) : current.failedLoginAttempts,
+      lockedUntil: patch.lockedUntil !== undefined ? patch.lockedUntil : current.lockedUntil,
+      tokenVersion:
+        patch.tokenVersion !== undefined ? Math.max(1, patch.tokenVersion) : current.tokenVersion,
+      sessionsInvalidatedAt:
+        patch.sessionsInvalidatedAt !== undefined ? patch.sessionsInvalidatedAt : current.sessionsInvalidatedAt,
+      lastLoginAt: patch.lastLoginAt !== undefined ? patch.lastLoginAt : current.lastLoginAt,
+      lastPasswordChangedAt:
+        patch.lastPasswordChangedAt !== undefined ? patch.lastPasswordChangedAt : current.lastPasswordChangedAt,
+      updatedAt: nowIso,
+    };
+
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO user_security_status
+          (user_id, failed_login_attempts, locked_until, token_version, sessions_invalidated_at, last_login_at, last_password_changed_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           failed_login_attempts = EXCLUDED.failed_login_attempts,
+           locked_until = EXCLUDED.locked_until,
+           token_version = EXCLUDED.token_version,
+           sessions_invalidated_at = EXCLUDED.sessions_invalidated_at,
+           last_login_at = EXCLUDED.last_login_at,
+           last_password_changed_at = EXCLUDED.last_password_changed_at,
+           updated_at = NOW()`,
+        [
+          next.userId,
+          next.failedLoginAttempts,
+          next.lockedUntil,
+          next.tokenVersion,
+          next.sessionsInvalidatedAt,
+          next.lastLoginAt,
+          next.lastPasswordChangedAt,
+        ]
+      );
+      return next;
+    }
+
+    this.localData.authSecurity.securityStatus[userId] = next;
+    this.saveLocalStore();
+    return { ...next };
+  }
+
+  async incrementUserTokenVersion(userId: string): Promise<UserSecurityStatusRecord> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    if (this.pool) {
+      const res = await this.pool.query<{ token_version: number }>(
+        `INSERT INTO user_security_status
+          (user_id, failed_login_attempts, locked_until, token_version, sessions_invalidated_at, last_password_changed_at, updated_at)
+         VALUES ($1, 0, NULL, 2, NOW(), NOW(), NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           failed_login_attempts = 0,
+           locked_until = NULL,
+           token_version = user_security_status.token_version + 1,
+           sessions_invalidated_at = NOW(),
+           last_password_changed_at = NOW(),
+           updated_at = NOW()
+         RETURNING token_version`,
+        [userId]
+      );
+      const current = await this.getUserSecurityStatus(userId);
+      return { ...current, tokenVersion: Number(res.rows[0]?.token_version || current.tokenVersion) };
+    }
+    const current = await this.getUserSecurityStatus(userId);
+    return this.upsertUserSecurityStatus(userId, {
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      tokenVersion: current.tokenVersion + 1,
+      sessionsInvalidatedAt: nowIso,
+      lastPasswordChangedAt: nowIso,
+    });
+  }
+
+  async invalidateActiveOtpSessions(userId: string, purpose: OtpPurpose): Promise<void> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE auth_otp_sessions
+         SET invalidated_at = NOW()
+         WHERE user_id = $1 AND purpose = $2 AND consumed_at IS NULL AND invalidated_at IS NULL`,
+        [userId, purpose]
+      );
+      return;
+    }
+    let changed = false;
+    for (const sess of Object.values(this.localData.authSecurity.otpSessions)) {
+      if (sess.userId === userId && sess.purpose === purpose && !sess.consumedAt && !sess.invalidatedAt) {
+        sess.invalidatedAt = nowIso;
+        changed = true;
+      }
+    }
+    if (changed) this.saveLocalStore();
+  }
+
+  async createOtpSession(input: {
+    id: string;
+    userId: string;
+    email: string;
+    purpose: OtpPurpose;
+    otpHash: string;
+    expiresAt: string;
+    maxAttempts: number;
+    resendAvailableAt: string;
+    ipAddress: string;
+    userAgent: string;
+  }): Promise<AuthOtpSessionRecord> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    await this.invalidateActiveOtpSessions(input.userId, input.purpose);
+
+    const record: AuthOtpSessionRecord = {
+      id: input.id,
+      userId: input.userId,
+      email: input.email.toLowerCase(),
+      purpose: input.purpose,
+      otpHash: input.otpHash,
+      expiresAt: input.expiresAt,
+      attempts: 0,
+      maxAttempts: input.maxAttempts,
+      resendAvailableAt: input.resendAvailableAt,
+      consumedAt: null,
+      invalidatedAt: null,
+      ipAddress: input.ipAddress.slice(0, 120),
+      userAgent: input.userAgent.slice(0, 240),
+      createdAt: nowIso,
+    };
+
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO auth_otp_sessions
+          (id, user_id, email, purpose, otp_hash, expires_at, attempts, max_attempts, resend_available_at, ip_address, user_agent, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, $10, NOW())`,
+        [
+          record.id,
+          record.userId,
+          record.email,
+          record.purpose,
+          record.otpHash,
+          record.expiresAt,
+          record.maxAttempts,
+          record.resendAvailableAt,
+          record.ipAddress,
+          record.userAgent,
+        ]
+      );
+      return record;
+    }
+
+    this.localData.authSecurity.otpSessions[record.id] = record;
+    this.saveLocalStore();
+    return { ...record };
+  }
+
+  async getOtpSession(id: string): Promise<AuthOtpSessionRecord | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.pool) {
+      const res = await this.pool.query<{
+        id: string;
+        user_id: string;
+        email: string;
+        purpose: OtpPurpose;
+        otp_hash: string;
+        expires_at: Date | string;
+        attempts: number;
+        max_attempts: number;
+        resend_available_at: Date | string;
+        consumed_at: Date | string | null;
+        invalidated_at: Date | string | null;
+        ip_address: string;
+        user_agent: string;
+        created_at: Date | string;
+      }>('SELECT * FROM auth_otp_sessions WHERE id = $1', [id]);
+      const r = res.rows[0];
+      if (!r) return null;
+      const toIso = (v: Date | string | null) =>
+        v ? (v instanceof Date ? v.toISOString() : new Date(v).toISOString()) : null;
+      return {
+        id: r.id,
+        userId: r.user_id,
+        email: r.email,
+        purpose: r.purpose,
+        otpHash: r.otp_hash,
+        expiresAt: toIso(r.expires_at) || '',
+        attempts: Number(r.attempts || 0),
+        maxAttempts: Number(r.max_attempts || 5),
+        resendAvailableAt: toIso(r.resend_available_at) || '',
+        consumedAt: toIso(r.consumed_at),
+        invalidatedAt: toIso(r.invalidated_at),
+        ipAddress: r.ip_address || '',
+        userAgent: r.user_agent || '',
+        createdAt: toIso(r.created_at) || '',
+      };
+    }
+    const local = this.localData.authSecurity.otpSessions[id];
+    return local ? { ...local } : null;
+  }
+
+  async incrementOtpAttempts(id: string): Promise<{ attempts: number; invalidated: boolean }> {
+    await this.init();
+    if (this.pool) {
+      const res = await this.pool.query<{ attempts: number; max_attempts: number; invalidated_at: Date | null }>(
+        `UPDATE auth_otp_sessions
+         SET attempts = attempts + 1,
+             invalidated_at = CASE WHEN attempts + 1 >= max_attempts THEN COALESCE(invalidated_at, NOW()) ELSE invalidated_at END
+         WHERE id = $1
+         RETURNING attempts, max_attempts, invalidated_at`,
+        [id]
+      );
+      const row = res.rows[0];
+      if (!row) return { attempts: 0, invalidated: true };
+      return { attempts: Number(row.attempts), invalidated: Boolean(row.invalidated_at) };
+    }
+    const local = this.localData.authSecurity.otpSessions[id];
+    if (!local) return { attempts: 0, invalidated: true };
+    local.attempts += 1;
+    let invalidated = Boolean(local.invalidatedAt);
+    if (local.attempts >= local.maxAttempts && !local.invalidatedAt) {
+      local.invalidatedAt = new Date().toISOString();
+      invalidated = true;
+    }
+    this.saveLocalStore();
+    return { attempts: local.attempts, invalidated };
+  }
+
+  async consumeOtpSession(id: string): Promise<boolean> {
+    await this.init();
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE auth_otp_sessions
+         SET consumed_at = NOW()
+         WHERE id = $1
+           AND consumed_at IS NULL
+           AND invalidated_at IS NULL
+           AND expires_at > NOW()
+         RETURNING id`,
+        [id]
+      );
+      return (res.rowCount || 0) > 0;
+    }
+    const local = this.localData.authSecurity.otpSessions[id];
+    if (!local || local.consumedAt || local.invalidatedAt) return false;
+    if (Date.now() > Date.parse(local.expiresAt)) return false;
+    local.consumedAt = new Date().toISOString();
+    this.saveLocalStore();
+    return true;
+  }
+
+  async createPasswordRecoveryRequest(input: {
+    id: string;
+    userId: string | null;
+    identifier: string;
+    email: string;
+    otpSessionId: string | null;
+    ipAddress: string;
+    userAgent: string;
+  }): Promise<PasswordRecoveryRequestRecord> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    const record: PasswordRecoveryRequestRecord = {
+      id: input.id,
+      userId: input.userId,
+      identifier: input.identifier.slice(0, 160),
+      email: input.email.toLowerCase().slice(0, 160),
+      otpSessionId: input.otpSessionId,
+      resetProofHash: null,
+      proofExpiresAt: null,
+      verifiedAt: null,
+      completedAt: null,
+      invalidatedAt: null,
+      status: 'initiated',
+      ipAddress: input.ipAddress.slice(0, 120),
+      userAgent: input.userAgent.slice(0, 240),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO password_recovery_requests
+          (id, user_id, identifier, email, otp_session_id, status, ip_address, user_agent, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, 'initiated', $6, $7, NOW(), NOW())`,
+        [
+          record.id,
+          record.userId,
+          record.identifier,
+          record.email,
+          record.otpSessionId,
+          record.ipAddress,
+          record.userAgent,
+        ]
+      );
+      return record;
+    }
+
+    this.localData.authSecurity.recoveryRequests[record.id] = record;
+    this.saveLocalStore();
+    return { ...record };
+  }
+
+  async getPasswordRecoveryRequest(id: string): Promise<PasswordRecoveryRequestRecord | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.pool) {
+      const res = await this.pool.query<{
+        id: string;
+        user_id: string | null;
+        identifier: string;
+        email: string;
+        otp_session_id: string | null;
+        reset_proof_hash: string | null;
+        proof_expires_at: Date | string | null;
+        verified_at: Date | string | null;
+        completed_at: Date | string | null;
+        invalidated_at: Date | string | null;
+        status: PasswordRecoveryStatus;
+        ip_address: string;
+        user_agent: string;
+        created_at: Date | string;
+        updated_at: Date | string;
+      }>('SELECT * FROM password_recovery_requests WHERE id = $1', [id]);
+      const r = res.rows[0];
+      if (!r) return null;
+      const toIso = (v: Date | string | null) =>
+        v ? (v instanceof Date ? v.toISOString() : new Date(v).toISOString()) : null;
+      return {
+        id: r.id,
+        userId: r.user_id,
+        identifier: r.identifier,
+        email: r.email,
+        otpSessionId: r.otp_session_id,
+        resetProofHash: r.reset_proof_hash,
+        proofExpiresAt: toIso(r.proof_expires_at),
+        verifiedAt: toIso(r.verified_at),
+        completedAt: toIso(r.completed_at),
+        invalidatedAt: toIso(r.invalidated_at),
+        status: r.status,
+        ipAddress: r.ip_address || '',
+        userAgent: r.user_agent || '',
+        createdAt: toIso(r.created_at) || '',
+        updatedAt: toIso(r.updated_at) || '',
+      };
+    }
+    const local = this.localData.authSecurity.recoveryRequests[id];
+    return local ? { ...local } : null;
+  }
+
+  async updatePasswordRecoveryRequest(
+    id: string,
+    patch: Partial<{
+      otpSessionId: string | null;
+      resetProofHash: string | null;
+      proofExpiresAt: string | null;
+      verifiedAt: string | null;
+      completedAt: string | null;
+      invalidatedAt: string | null;
+      status: PasswordRecoveryStatus;
+    }>
+  ): Promise<void> {
+    await this.init();
+    const current = await this.getPasswordRecoveryRequest(id);
+    if (!current) return;
+    const nowIso = new Date().toISOString();
+    const next: PasswordRecoveryRequestRecord = {
+      ...current,
+      ...patch,
+      updatedAt: nowIso,
+    };
+
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE password_recovery_requests
+         SET otp_session_id = $2,
+             reset_proof_hash = $3,
+             proof_expires_at = $4,
+             verified_at = $5,
+             completed_at = $6,
+             invalidated_at = $7,
+             status = $8,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          id,
+          next.otpSessionId,
+          next.resetProofHash,
+          next.proofExpiresAt,
+          next.verifiedAt,
+          next.completedAt,
+          next.invalidatedAt,
+          next.status,
+        ]
+      );
+      return;
+    }
+
+    this.localData.authSecurity.recoveryRequests[id] = next;
+    this.saveLocalStore();
+  }
+
+  async appendAuthAuditLog(entry: {
+    userId?: string;
+    userName?: string;
+    email?: string;
+    activityType: string;
+    activityStatus: 'Success' | 'Failed';
+    ipAddress?: string;
+    deviceBrowser?: string;
+    remarks?: string;
+  }): Promise<AuthAuditLogRecord> {
+    await this.init();
+    const record: AuthAuditLogRecord = {
+      id: `aal_${crypto.randomBytes(12).toString('hex')}`,
+      userId: String(entry.userId || '').slice(0, 128),
+      userName: String(entry.userName || '').slice(0, 160),
+      email: String(entry.email || '').toLowerCase().slice(0, 160),
+      activityType: String(entry.activityType || '').slice(0, 80),
+      activityStatus: entry.activityStatus === 'Success' ? 'Success' : 'Failed',
+      occurredAt: new Date().toISOString(),
+      ipAddress: String(entry.ipAddress || 'unknown').slice(0, 120),
+      deviceBrowser: String(entry.deviceBrowser || 'Unknown device').slice(0, 200),
+      remarks: sanitizeAuditRemarks(entry.remarks || ''),
+    };
+
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO auth_audit_logs
+          (id, user_id, user_name, email, activity_type, activity_status, occurred_at, ip_address, device_browser, remarks)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          record.id,
+          record.userId,
+          record.userName,
+          record.email,
+          record.activityType,
+          record.activityStatus,
+          record.occurredAt,
+          record.ipAddress,
+          record.deviceBrowser,
+          record.remarks,
+        ]
+      );
+      return record;
+    }
+
+    this.localData.authSecurity.authAuditLogs.unshift(record);
+    if (this.localData.authSecurity.authAuditLogs.length > 50_000) {
+      this.localData.authSecurity.authAuditLogs.length = 50_000;
+    }
+    this.saveLocalStore();
+    return { ...record };
+  }
+
+  async queryAuthAuditLogs(filters: AuthAuditQueryFilters = {}): Promise<AuthAuditQueryResult> {
+    await this.init();
+    const limitVal = Math.min(5000, Math.max(1, Number(filters.limit || 200)));
+    const offsetVal = Math.max(0, Number(filters.offset || 0));
+    const search = (filters.search || '').trim().toLowerCase();
+    const activityType = (filters.activityType || '').trim();
+    const status = filters.status === 'Success' || filters.status === 'Failed' ? filters.status : '';
+    const userId = (filters.userId || '').trim();
+    const fromUtc = filters.dateFrom ? sriLankaDayStartUtcIso(filters.dateFrom) : null;
+    const toUtc = filters.dateTo ? sriLankaDayEndUtcIso(filters.dateTo) : null;
+
+    if (this.pool) {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      const pushParam = (val: unknown) => {
+        params.push(val);
+        return `$${params.length}`;
+      };
+
+      if (search) {
+        const p = pushParam(`%${search}%`);
+        clauses.push(`(LOWER(user_name) LIKE ${p} OR LOWER(email) LIKE ${p} OR LOWER(user_id) LIKE ${p} OR LOWER(remarks) LIKE ${p})`);
+      }
+      if (activityType) {
+        clauses.push(`activity_type = ${pushParam(activityType)}`);
+      }
+      if (status) {
+        clauses.push(`activity_status = ${pushParam(status)}`);
+      }
+      if (userId) {
+        clauses.push(`user_id = ${pushParam(userId)}`);
+      }
+      if (fromUtc) {
+        clauses.push(`occurred_at >= ${pushParam(fromUtc)}`);
+      }
+      if (toUtc) {
+        clauses.push(`occurred_at <= ${pushParam(toUtc)}`);
+      }
+
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const countRes = await this.pool.query<{
+        total: string;
+        ok_logins: string;
+        failed_logins: string;
+        pwd_resets: string;
+      }>(
+        `SELECT
+           COUNT(*)::text AS total,
+           COUNT(*) FILTER (WHERE activity_type = 'LOGIN_SUCCESS' AND activity_status = 'Success')::text AS ok_logins,
+           COUNT(*) FILTER (WHERE activity_type = 'LOGIN_FAILED')::text AS failed_logins,
+           COUNT(*) FILTER (WHERE activity_type IN ('FORGOT_PASSWORD_INITIATED', 'PASSWORD_RESET_COMPLETED', 'PASSWORD_RESET_FAILED'))::text AS pwd_resets
+         FROM auth_audit_logs
+         ${whereSql}`,
+        params
+      );
+
+      const listParams = [...params, limitVal, offsetVal];
+      const rowsRes = await this.pool.query<{
+        id: string;
+        user_id: string;
+        user_name: string;
+        email: string;
+        activity_type: string;
+        activity_status: 'Success' | 'Failed';
+        occurred_at: Date | string;
+        ip_address: string;
+        device_browser: string;
+        remarks: string;
+      }>(
+        `SELECT id, user_id, user_name, email, activity_type, activity_status, occurred_at, ip_address, device_browser, remarks
+         FROM auth_audit_logs
+         ${whereSql}
+         ORDER BY occurred_at DESC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        listParams
+      );
+
+      const kpiRow = countRes.rows[0];
+      return {
+        logs: rowsRes.rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          userName: r.user_name,
+          email: r.email,
+          activityType: r.activity_type,
+          activityStatus: r.activity_status,
+          occurredAt: r.occurred_at instanceof Date ? r.occurred_at.toISOString() : new Date(r.occurred_at).toISOString(),
+          ipAddress: r.ip_address || '',
+          deviceBrowser: r.device_browser || '',
+          remarks: r.remarks || '',
+        })),
+        total: Number(kpiRow?.total || 0),
+        kpis: {
+          totalSuccessfulLogins: Number(kpiRow?.ok_logins || 0),
+          totalFailedLogins: Number(kpiRow?.failed_logins || 0),
+          totalPasswordResets: Number(kpiRow?.pwd_resets || 0),
+        },
+      };
+    }
+
+    const fromMs = fromUtc ? Date.parse(fromUtc) : null;
+    const toMs = toUtc ? Date.parse(toUtc) : null;
+    const filtered = this.localData.authSecurity.authAuditLogs
+      .filter((item) => {
+        if (activityType && item.activityType !== activityType) return false;
+        if (status && item.activityStatus !== status) return false;
+        if (userId && item.userId !== userId) return false;
+        const ts = Date.parse(item.occurredAt);
+        if (fromMs !== null && ts < fromMs) return false;
+        if (toMs !== null && ts > toMs) return false;
+        if (search) {
+          const hay = `${item.userId} ${item.userName} ${item.email} ${item.remarks}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
+
+    let totalSuccessfulLogins = 0;
+    let totalFailedLogins = 0;
+    let totalPasswordResets = 0;
+    for (const row of filtered) {
+      if (row.activityType === 'LOGIN_SUCCESS' && row.activityStatus === 'Success') {
+        totalSuccessfulLogins += 1;
+      }
+      if (row.activityType === 'LOGIN_FAILED') {
+        totalFailedLogins += 1;
+      }
+      if (
+        row.activityType === 'FORGOT_PASSWORD_INITIATED' ||
+        row.activityType === 'PASSWORD_RESET_COMPLETED' ||
+        row.activityType === 'PASSWORD_RESET_FAILED'
+      ) {
+        totalPasswordResets += 1;
+      }
+    }
+
+    return {
+      logs: filtered.slice(offsetVal, offsetVal + limitVal).map((r) => ({ ...r })),
+      total: filtered.length,
+      kpis: {
+        totalSuccessfulLogins,
+        totalFailedLogins,
+        totalPasswordResets,
+      },
+    };
   }
 
   async queryCollection(params: DbQueryParams): Promise<StoredRecord[]> {

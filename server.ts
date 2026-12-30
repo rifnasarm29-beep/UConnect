@@ -212,7 +212,7 @@ function createProofToken(uid: string, email: string, method: 'totp' | 'email_ot
 async function sendSmtpEmail(
   toEmail: string,
   code: string,
-  purpose: '2fa' | 'password_reset' = '2fa'
+  purpose: '2fa' | 'login_2fa' | 'password_reset' = 'login_2fa'
 ): Promise<boolean> {
   const host = process.env.SMTP_HOST;
   const user = process.env.SMTP_USER;
@@ -231,25 +231,25 @@ async function sendSmtpEmail(
 
   const isReset = purpose === 'password_reset';
   const subject = isReset
-    ? 'UConnect — Staff Password Reset Code'
-    : 'UConnect — Account Verification Code';
+    ? 'UConnect — Password Recovery Verification Code'
+    : 'UConnect — Sign-In Verification Code (2FA)';
   const heading = isReset
-    ? 'Ultra Aluminium Pvt Ltd — Password Reset'
-    : 'Ultra Aluminium Pvt Ltd — Verification';
+    ? 'Ultra Aluminium Pvt Ltd — Password Recovery'
+    : 'Ultra Aluminium Pvt Ltd — Two-Step Verification';
   const lead = isReset
-    ? 'Use the 6-digit reset code below to set a new password for your UConnect staff account:'
-    : 'Use the 6-digit code below to complete your two-step account verification:';
+    ? 'Use the single-use 6-digit verification code below to verify your identity and reset your UConnect password:'
+    : 'Use the single-use 6-digit verification code below to complete your sign-in to UConnect:';
 
   await transporter.sendMail({
     from: process.env.SMTP_FROM || `UConnect — Ultra Aluminium <${user}>`,
     to: toEmail,
     subject,
-    text: `${isReset ? 'Your password reset code is' : 'Your 2-step verification code is'}: ${code}\n\nThis code expires in 10 minutes.`,
+    text: `${isReset ? 'Your password recovery verification code is' : 'Your two-step sign-in verification code is'}: ${code}\n\nThis code is single-use and expires in 5 minutes. If you did not request this code, ignore this email and contact your Super User immediately.`,
     html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;">
       <h2 style="margin:0 0 12px;color:#0f172a;">${heading}</h2>
       <p style="color:#475569;font-size:14px;line-height:1.5;">${lead}</p>
       <div style="margin:20px 0;padding:16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;text-align:center;font-family:monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#0f172a;">${code}</div>
-      <p style="color:#64748b;font-size:12px;">This verification code expires in 10 minutes.</p>
+      <p style="color:#64748b;font-size:12px;">This single-use verification code expires in <strong>5 minutes</strong>. Never share this code with anyone.</p>
     </div>`,
   });
 
@@ -267,7 +267,9 @@ async function startServer() {
     db: awsDb,
     signingSecret: SIGNING_SECRET,
     salesAdminEmail: SALES_ADMIN_EMAIL,
-    superAdminResetKey: process.env.SUPER_ADMIN_RESET_KEY,
+    sendAuthEmail: hasSmtpConfigured
+      ? (toEmail: string, code: string, purpose) => sendSmtpEmail(toEmail, code, purpose)
+      : undefined,
     sendPasswordResetEmail: hasSmtpConfigured
       ? (toEmail: string, code: string) => sendSmtpEmail(toEmail, code, 'password_reset')
       : undefined,
@@ -498,13 +500,18 @@ async function startServer() {
         return;
       }
 
-      // When SMTP credentials are not configured in runtime secrets, surface code via secure verification channel
-      res.json({
-        sent: true,
-        deliveryMode: 'sandbox_direct',
-        challengeToken,
-        expiresInSeconds: 600,
-        verificationCodePreview: code,
+      if (IS_PROD) {
+        res.status(503).json({
+          error:
+            'Outbound email delivery (SMTP) is not configured on the server. Verification codes cannot be sent without SMTP.',
+        });
+        return;
+      }
+
+      // Non-production fallback only when SMTP is absent
+      res.status(503).json({
+        error:
+          'Outbound email delivery (SMTP) is not configured. Configure SMTP_HOST, SMTP_USER, and SMTP_PASS to receive email verification codes.',
       });
     } catch (err) {
       console.error('Email OTP dispatch error:', err);
