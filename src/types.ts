@@ -7,6 +7,7 @@ export const DEFAULT_ASSIGNED_STAFF_NAME = 'Mamthooh';
 export type UserRole = 'super_admin' | 'master_user' | 'manager' | 'asm' | 'operator' | 'viewer';
 export type AccountStatus = 'active' | 'pending_approval' | 'suspended';
 export type TwoFactorMethod = 'totp' | 'email_otp';
+export type PrimaryAuthMethod = 'EMAIL' | 'AUTHENTICATOR';
 
 export const REGION_CODES = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'] as const;
 export type RegionCode = (typeof REGION_CODES)[number];
@@ -84,10 +85,13 @@ export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'INR' | 'AED';
 
 export type AuditAction =
   | 'USER_CREATED_2FA'
+  | 'USER_SIGNUP_CREATED'
   | 'USER_ROLE_CHANGED'
   | 'USER_STATUS_CHANGED'
   | 'USER_2FA_RESET'
   | 'USER_DELETED'
+  | 'AUTH_METHOD_CHANGED'
+  | 'TOTP_RECOVERY_REBOUND'
   | 'SALES_ORDER_ACCESS_GRANTED'
   | 'SALES_ORDER_ACCESS_REVOKED'
   | 'CUSTOMER_ACCESS_GRANTED'
@@ -134,11 +138,14 @@ export interface UserAccount {
   id: string;
   uid: string;
   email: string;
+  username?: string;
   displayName: string;
   department: string;
   phone: string;
   role: UserRole;
   accountStatus: AccountStatus;
+  authMethod?: PrimaryAuthMethod;
+  authMethodChangedAt?: string;
   twoFactorVerified: boolean;
   twoFactorMethod: TwoFactorMethod;
   twoFactorEnrolledAt: Timestamp | null;

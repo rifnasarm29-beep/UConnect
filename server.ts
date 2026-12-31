@@ -212,7 +212,7 @@ function createProofToken(uid: string, email: string, method: 'totp' | 'email_ot
 async function sendSmtpEmail(
   toEmail: string,
   code: string,
-  purpose: '2fa' | 'login_2fa' | 'password_reset' = 'login_2fa'
+  purpose: '2fa' | 'login_2fa' | 'password_reset' | 'signup_verify' | 'method_change' = 'login_2fa'
 ): Promise<boolean> {
   const host = process.env.SMTP_HOST;
   const user = process.env.SMTP_USER;
@@ -229,22 +229,36 @@ async function sendSmtpEmail(
     auth: { user, pass },
   });
 
-  const isReset = purpose === 'password_reset';
-  const subject = isReset
-    ? 'UConnect — Password Recovery Verification Code'
-    : 'UConnect — Sign-In Verification Code (2FA)';
-  const heading = isReset
-    ? 'Ultra Aluminium Pvt Ltd — Password Recovery'
-    : 'Ultra Aluminium Pvt Ltd — Two-Step Verification';
-  const lead = isReset
-    ? 'Use the single-use 6-digit verification code below to verify your identity and reset your UConnect password:'
-    : 'Use the single-use 6-digit verification code below to complete your sign-in to UConnect:';
+  const subject =
+    purpose === 'password_reset'
+      ? 'UConnect — Password Recovery Verification Code'
+      : purpose === 'signup_verify'
+        ? 'UConnect — Complete Your Account Registration'
+        : purpose === 'method_change'
+          ? 'UConnect — Confirm Primary Authentication Method Change'
+          : 'UConnect — Sign-In Verification Code (2FA)';
+  const heading =
+    purpose === 'password_reset'
+      ? 'Ultra Aluminium Pvt Ltd — Password Recovery'
+      : purpose === 'signup_verify'
+        ? 'Ultra Aluminium Pvt Ltd — Account Sign-Up Verification'
+        : purpose === 'method_change'
+          ? 'Ultra Aluminium Pvt Ltd — Authentication Method Switch'
+          : 'Ultra Aluminium Pvt Ltd — Two-Step Verification';
+  const lead =
+    purpose === 'password_reset'
+      ? 'Use the single-use 6-digit verification code below to verify your identity and reset your UConnect password:'
+      : purpose === 'signup_verify'
+        ? 'Use the single-use 6-digit verification code below to confirm your email address and create your UConnect staff account:'
+        : purpose === 'method_change'
+          ? 'Use the single-use 6-digit verification code below to complete switching your UConnect primary sign-in method:'
+          : 'Use the single-use 6-digit verification code below to complete your sign-in to UConnect:';
 
   await transporter.sendMail({
     from: process.env.SMTP_FROM || `UConnect — Ultra Aluminium <${user}>`,
     to: toEmail,
     subject,
-    text: `${isReset ? 'Your password recovery verification code is' : 'Your two-step sign-in verification code is'}: ${code}\n\nThis code is single-use and expires in 5 minutes. If you did not request this code, ignore this email and contact your Super User immediately.`,
+    text: `Your verification code is: ${code}\n\nThis code is single-use and expires in 5 minutes. If you did not request this code, ignore this email and contact your Super User immediately.`,
     html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;">
       <h2 style="margin:0 0 12px;color:#0f172a;">${heading}</h2>
       <p style="color:#475569;font-size:14px;line-height:1.5;">${lead}</p>
@@ -365,15 +379,19 @@ async function startServer() {
   mountAwsDataRoutes(app, awsAuthCfg, awsDb);
   mountAdminExportRoute(app, awsAuthCfg, awsDb, __dirname);
 
-  // Step 2A: Generate TOTP Secret + QR Code for Authenticator Apps
+  // Step 2A: Generate TOTP Secret + QR Code for Authenticator Apps (strictly AUTHENTICATOR method)
   app.post('/api/2fa/totp/setup', rateLimit2FA, async (req: Request, res: Response) => {
-    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-
-    if (!uid || !email || !email.includes('@')) {
-      res.status(400).json({ error: 'Valid user UID and email are required.' });
+    const authRes = await verifyBearerStaffIdentity(req, awsAuthCfg);
+    if (!authRes.ok) {
+      res.status(authRes.status).json({ error: authRes.error });
       return;
     }
+    if (authRes.identity.authMethod !== 'AUTHENTICATOR') {
+      res.status(403).json({ error: 'This account does not use this sign-in method.' });
+      return;
+    }
+    const uid = authRes.identity.uid;
+    const email = authRes.identity.email.toLowerCase();
 
     try {
       const secret = new OTPAuth.Secret({ size: 20 });
@@ -416,10 +434,19 @@ async function startServer() {
     }
   });
 
-  // Step 2A Verify: Validate 6-digit TOTP token from Authenticator App
-  app.post('/api/2fa/totp/verify', rateLimit2FA, (req: Request, res: Response) => {
-    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  // Step 2A Verify: Validate 6-digit TOTP token from Authenticator App (strictly AUTHENTICATOR method)
+  app.post('/api/2fa/totp/verify', rateLimit2FA, async (req: Request, res: Response) => {
+    const authRes = await verifyBearerStaffIdentity(req, awsAuthCfg);
+    if (!authRes.ok) {
+      res.status(authRes.status).json({ error: authRes.error });
+      return;
+    }
+    if (authRes.identity.authMethod !== 'AUTHENTICATOR') {
+      res.status(403).json({ error: 'This account does not use this sign-in method.' });
+      return;
+    }
+    const uid = authRes.identity.uid;
+    const email = authRes.identity.email.toLowerCase();
     const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\s+/g, '') : '';
     const setupToken = typeof req.body?.setupToken === 'string' ? req.body.setupToken : '';
 
@@ -464,15 +491,19 @@ async function startServer() {
     });
   });
 
-  // Step 2B: Issue 6-digit Email Verification Code
+  // Step 2B: Issue 6-digit Email Verification Code (strictly EMAIL method)
   app.post('/api/2fa/email/send', rateLimit2FA, async (req: Request, res: Response) => {
-    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-
-    if (!uid || !email || !email.includes('@')) {
-      res.status(400).json({ error: 'Valid user UID and email are required.' });
+    const authRes = await verifyBearerStaffIdentity(req, awsAuthCfg);
+    if (!authRes.ok) {
+      res.status(authRes.status).json({ error: authRes.error });
       return;
     }
+    if (authRes.identity.authMethod !== 'EMAIL') {
+      res.status(403).json({ error: 'This account does not use this sign-in method.' });
+      return;
+    }
+    const uid = authRes.identity.uid;
+    const email = authRes.identity.email.toLowerCase();
 
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto
@@ -519,10 +550,19 @@ async function startServer() {
     }
   });
 
-  // Step 2B Verify: Validate 6-digit Email OTP
-  app.post('/api/2fa/email/verify', rateLimit2FA, (req: Request, res: Response) => {
-    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  // Step 2B Verify: Validate 6-digit Email OTP (strictly EMAIL method)
+  app.post('/api/2fa/email/verify', rateLimit2FA, async (req: Request, res: Response) => {
+    const authRes = await verifyBearerStaffIdentity(req, awsAuthCfg);
+    if (!authRes.ok) {
+      res.status(authRes.status).json({ error: authRes.error });
+      return;
+    }
+    if (authRes.identity.authMethod !== 'EMAIL') {
+      res.status(403).json({ error: 'This account does not use this sign-in method.' });
+      return;
+    }
+    const uid = authRes.identity.uid;
+    const email = authRes.identity.email.toLowerCase();
     const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\s+/g, '') : '';
     const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
 

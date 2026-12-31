@@ -4,16 +4,27 @@
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
   display_name TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL DEFAULT 'viewer',
   account_status TEXT NOT NULL DEFAULT 'active',
   two_factor_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  auth_method TEXT NOT NULL DEFAULT 'EMAIL' CHECK (auth_method IN ('EMAIL', 'AUTHENTICATOR')),
   password_hash TEXT NOT NULL DEFAULT '',
+  totp_secret_enc TEXT NULL,
+  recovery_codes_hashes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  auth_method_changed_at TIMESTAMPTZ NULL,
   data JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_method TEXT NOT NULL DEFAULT 'EMAIL';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_codes_hashes JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_method_changed_at TIMESTAMPTZ NULL;
 CREATE INDEX IF NOT EXISTS idx_users_email ON users (LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_users_username ON users (LOWER(username));
 CREATE INDEX IF NOT EXISTS idx_users_role ON users (role);
 
 CREATE TABLE IF NOT EXISTS item_master (
@@ -233,11 +244,59 @@ CREATE TABLE IF NOT EXISTS password_recovery_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_pwd_recovery_user ON password_recovery_requests (user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS auth_pending_signups (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT 'Operations',
+  phone TEXT NOT NULL DEFAULT '',
+  requested_role TEXT NOT NULL DEFAULT 'viewer',
+  auth_method TEXT NOT NULL CHECK (auth_method IN ('EMAIL', 'AUTHENTICATOR')),
+  password_hash TEXT NOT NULL DEFAULT '',
+  otp_hash TEXT NOT NULL DEFAULT '',
+  totp_secret_enc TEXT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  resend_available_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ NULL,
+  invalidated_at TIMESTAMPTZ NULL,
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_auth_pending_signups_email ON auth_pending_signups (LOWER(email), created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_pending_signups_expires ON auth_pending_signups (expires_at);
+
+CREATE TABLE IF NOT EXISTS auth_method_change_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  from_method TEXT NOT NULL CHECK (from_method IN ('EMAIL', 'AUTHENTICATOR')),
+  to_method TEXT NOT NULL CHECK (to_method IN ('EMAIL', 'AUTHENTICATOR')),
+  new_password_hash TEXT NOT NULL DEFAULT '',
+  new_totp_secret_enc TEXT NULL,
+  otp_hash TEXT NOT NULL DEFAULT '',
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  resend_available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  completed_at TIMESTAMPTZ NULL,
+  invalidated_at TIMESTAMPTZ NULL,
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_auth_method_change_user ON auth_method_change_requests (user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS auth_audit_logs (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL DEFAULT '',
   user_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
+  auth_method TEXT NOT NULL DEFAULT '',
   activity_type TEXT NOT NULL,
   activity_status TEXT NOT NULL CHECK (activity_status IN ('Success', 'Failed')),
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -245,6 +304,7 @@ CREATE TABLE IF NOT EXISTS auth_audit_logs (
   device_browser TEXT NOT NULL DEFAULT '',
   remarks TEXT NOT NULL DEFAULT ''
 );
+ALTER TABLE auth_audit_logs ADD COLUMN IF NOT EXISTS auth_method TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_auth_audit_occurred ON auth_audit_logs (occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_auth_audit_user ON auth_audit_logs (user_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_auth_audit_type_status ON auth_audit_logs (activity_type, activity_status);

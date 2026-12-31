@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import type { Express, Request, Response } from 'express';
+import * as OTPAuth from 'otpauth';
+import QRCode from 'qrcode';
 import {
   formatSriLankaDateTime,
   AUTH_ACTIVITY_LABELS,
@@ -11,6 +13,7 @@ import {
   isDatabaseConnectionError,
   type AwsDatabaseService,
   type OtpPurpose,
+  type PrimaryAuthMethod,
 } from './awsDb.ts';
 
 export const OTP_EXPIRY_SECONDS = 5 * 60; // 5 minutes
@@ -27,10 +30,11 @@ export interface StaffAuthIdentity {
   displayName: string;
   emailVerified: boolean;
   authSource: 'aws_password';
+  authMethod: PrimaryAuthMethod;
   tokenVersion: number;
 }
 
-export type AuthEmailPurpose = 'login_2fa' | 'password_reset';
+export type AuthEmailPurpose = 'login_2fa' | 'password_reset' | 'signup_verify' | 'method_change';
 
 export interface AwsAuthConfig {
   db: AwsDatabaseService;
@@ -91,6 +95,91 @@ function timingSafeHexEqual(aHex: string, bHex: string): boolean {
   } catch {
     return false;
   }
+}
+
+function deriveTotpEncryptionKey(signingSecret: string): Buffer {
+  return crypto.createHash('sha256').update(`uconnect-totp-v1:${signingSecret}`).digest();
+}
+
+export function encryptTotpSecret(secretBase32: string, signingSecret: string): string {
+  const iv = crypto.randomBytes(12);
+  const key = deriveTotpEncryptionKey(signingSecret);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(secretBase32, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `aes256gcm$${iv.toString('hex')}$${authTag.toString('hex')}$${encrypted.toString('hex')}`;
+}
+
+export function decryptTotpSecret(storedEnc: string | null | undefined, signingSecret: string): string | null {
+  if (!storedEnc) return null;
+  const parts = String(storedEnc).split('$');
+  if (parts.length !== 4 || parts[0] !== 'aes256gcm') return null;
+  try {
+    const iv = Buffer.from(parts[1], 'hex');
+    const authTag = Buffer.from(parts[2], 'hex');
+    const payload = Buffer.from(parts[3], 'hex');
+    const key = deriveTotpEncryptionKey(signingSecret);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(payload), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+async function createTotpSecretAndQr(email: string): Promise<{ secretBase32: string; qrDataUrl: string }> {
+  const secret = new OTPAuth.Secret({ size: 20 });
+  const totp = new OTPAuth.TOTP({
+    issuer: 'UConnect',
+    label: email,
+    algorithm: 'SHA1',
+    digits: 6,
+    period: 30,
+    secret,
+  });
+  const qrDataUrl = await QRCode.toDataURL(totp.toString(), {
+    width: 220,
+    margin: 1,
+    color: { dark: '#0F172A', light: '#FFFFFF' },
+  });
+  return { secretBase32: secret.base32, qrDataUrl };
+}
+
+function verifyTotpCode(secretBase32: string, email: string, code: string): boolean {
+  if (!/^\d{6}$/.test(code)) return false;
+  const totp = new OTPAuth.TOTP({
+    issuer: 'UConnect',
+    label: email,
+    algorithm: 'SHA1',
+    digits: 6,
+    period: 30,
+    secret: OTPAuth.Secret.fromBase32(secretBase32),
+  });
+  return totp.validate({ token: code, window: 1 }) !== null;
+}
+
+function hashRecoveryCode(signingSecret: string, rawCode: string): string {
+  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return crypto.createHmac('sha256', signingSecret).update(`uarc-v1:${normalized}`).digest('hex');
+}
+
+function generateRecoveryCodeSet(
+  signingSecret: string,
+  count = 8
+): { plainCodes: string[]; hashes: string[] } {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const plainCodes: string[] = [];
+  const hashes: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    let raw = '';
+    for (let j = 0; j < 12; j += 1) {
+      raw += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+    const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+    plainCodes.push(formatted);
+    hashes.push(hashRecoveryCode(signingSecret, formatted));
+  }
+  return { plainCodes, hashes };
 }
 
 function maskEmail(email: string): string {
@@ -210,6 +299,7 @@ export async function verifyBearerStaffIdentity(
     };
   }
 
+  let resolvedAuthMethod: PrimaryAuthMethod = 'EMAIL';
   try {
     const secStatus = await cfg.db.getUserSecurityStatus(verified.uid);
     if (verified.tv !== secStatus.tokenVersion) {
@@ -229,6 +319,9 @@ export async function verifyBearerStaffIdentity(
         error: 'Your account has been suspended by the Super User.',
         code: 'ACCOUNT_SUSPENDED',
       };
+    }
+    if (userDoc?.data?.authMethod === 'AUTHENTICATOR') {
+      resolvedAuthMethod = 'AUTHENTICATOR';
     }
 
     if (secStatus.lockedUntil && Date.now() < Date.parse(secStatus.lockedUntil)) {
@@ -258,6 +351,7 @@ export async function verifyBearerStaffIdentity(
       displayName: verified.displayName,
       emailVerified: true,
       authSource: 'aws_password',
+      authMethod: resolvedAuthMethod,
       tokenVersion: verified.tv,
     },
   };
@@ -298,6 +392,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       userId?: string;
       userName?: string;
       email?: string;
+      authMethod?: PrimaryAuthMethod | '';
       activityType: AuthActivityType;
       activityStatus: 'Success' | 'Failed';
       remarks: string;
@@ -308,6 +403,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         userId: params.userId || '',
         userName: params.userName || '',
         email: params.email || '',
+        authMethod: params.authMethod || '',
         activityType: params.activityType,
         activityStatus: params.activityStatus,
         ipAddress: getClientIp(req),
@@ -376,6 +472,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       userId: params.userId,
       userName: params.userName,
       email: params.email,
+      authMethod: 'EMAIL',
       activityType: params.isResend ? 'OTP_RESENT' : 'OTP_GENERATED',
       activityStatus: 'Success',
       remarks:
@@ -419,12 +516,64 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
     };
   }
 
-  // Auth status: checks whether Super Admin first-run password has been claimed and email delivery readiness
+  function validateSignupMethodChoice(body: Record<string, unknown>):
+    | { ok: true; authMethod: PrimaryAuthMethod }
+    | { ok: false; error: string } {
+    const rawMethod = typeof body.authMethod === 'string' ? body.authMethod.trim().toUpperCase() : '';
+    const rawMethods = Array.isArray(body.methods) ? body.methods : null;
+    const hasUseEmail = body.useEmail === true;
+    const hasUseAuthenticator = body.useAuthenticator === true || body.useTotp === true;
+    const hasPasswordField = typeof body.password === 'string' && body.password.length > 0;
+    const hasConfirmPwdField = typeof body.confirmPassword === 'string' && body.confirmPassword.length > 0;
+    const hasTotpField =
+      (typeof body.totpCode === 'string' && body.totpCode.trim().length > 0) ||
+      (typeof body.setupToken === 'string' && body.setupToken.trim().length > 0) ||
+      (typeof body.totpSecret === 'string' && body.totpSecret.trim().length > 0);
+
+    if (rawMethods && rawMethods.length !== 1) {
+      return {
+        ok: false,
+        error: 'You must choose exactly one primary authentication method: Email verification or Authenticator App.',
+      };
+    }
+    if (hasUseEmail && hasUseAuthenticator) {
+      return {
+        ok: false,
+        error: 'Cannot register both Email verification and Authenticator App for the same account.',
+      };
+    }
+    if (rawMethod !== 'EMAIL' && rawMethod !== 'AUTHENTICATOR') {
+      return {
+        ok: false,
+        error: 'Please select exactly one primary authentication method: EMAIL or AUTHENTICATOR.',
+      };
+    }
+    if (rawMethod === 'EMAIL') {
+      if (hasUseAuthenticator || hasTotpField) {
+        return {
+          ok: false,
+          error: 'Cannot register both Email verification and Authenticator App for the same account.',
+        };
+      }
+      return { ok: true, authMethod: 'EMAIL' };
+    }
+    if (hasUseEmail || hasPasswordField || hasConfirmPwdField) {
+      return {
+        ok: false,
+        error: 'Authenticator App sign-up cannot include a password or Email verification method.',
+      };
+    }
+    return { ok: true, authMethod: 'AUTHENTICATOR' };
+  }
+
+  // Auth status: checks whether Super Admin first-run account has been claimed and email delivery readiness
   app.get('/api/auth/status', async (_req: Request, res: Response) => {
     try {
       const superUserRec = await cfg.db.getUserPasswordRecordByEmail(cfg.salesAdminEmail);
       const superAdminPasswordConfigured = Boolean(
-        superUserRec?.passwordHash && superUserRec.passwordHash.startsWith('scrypt$')
+        superUserRec &&
+          ((superUserRec.authMethod === 'AUTHENTICATOR' && Boolean(superUserRec.totpSecretEnc)) ||
+            (superUserRec.passwordHash && superUserRec.passwordHash.startsWith('scrypt$')))
       );
       const emailOtpEnabled = Boolean(getEmailSender(cfg));
       res.json({
@@ -447,11 +596,13 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
     }
   });
 
-  // First-Run Super Admin Setup (one-time claim — enforces 12-char policy & mandatory 2FA OTP)
+  // First-Run Super Admin Setup (one-time claim — staged in auth_pending_signups until OTP verified)
   app.post('/api/auth/claim-super-admin', async (req: Request, res: Response) => {
     if (!checkRateLimit(req, res, 10)) return;
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
     const displayName =
       typeof req.body?.displayName === 'string' && req.body.displayName.trim()
         ? req.body.displayName.trim().slice(0, 100)
@@ -464,67 +615,115 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       return;
     }
 
-    const pwdError = validateNewPassword(password, undefined, email);
+    const pwdError = validateNewPassword(password, confirmPassword, email);
     if (pwdError) {
       res.status(400).json({ error: pwdError });
       return;
     }
 
-    if (!getEmailSender(cfg)) {
+    const sender = getEmailSender(cfg);
+    if (!sender) {
       res.status(503).json({
         error:
-          'Outbound email delivery (SMTP) is required for mandatory two-step verification before completing Super Admin setup.',
+          'Outbound email delivery (SMTP) is required for mandatory verification before completing Super Admin setup.',
       });
       return;
     }
 
     try {
       const existing = await cfg.db.getUserPasswordRecordByEmail(email);
-      if (existing?.passwordHash && existing.passwordHash.startsWith('scrypt$')) {
-        res.status(409).json({ error: 'Super Admin password has already been claimed. Please sign in normally.' });
+      if (
+        existing &&
+        ((existing.passwordHash && existing.passwordHash.startsWith('scrypt$')) ||
+          existing.totpSecretEnc)
+      ) {
+        res.status(409).json({ error: 'Super Admin account has already been claimed. Please sign in normally.' });
         return;
       }
 
-      const uid = existing?.id || makeUidFromEmail(email);
-      const pwdHash = hashPasswordScrypt(password);
-      await cfg.db.setUserPasswordHash(uid, email, pwdHash, displayName);
-      await cfg.db.upsertUserSecurityStatus(uid, {
-        failedLoginAttempts: 0,
-        lockedUntil: null,
-        lastPasswordChangedAt: new Date().toISOString(),
+      const signupId = `sig_${crypto.randomBytes(16).toString('hex')}`;
+      const code = String(crypto.randomInt(100_000, 1_000_000));
+      const otpHash = makeOtpHash(cfg.signingSecret, signupId, email, code);
+      const now = Date.now();
+      const expiresAt = new Date(now + OTP_EXPIRY_SECONDS * 1000).toISOString();
+      const resendAvailableAt = new Date(now + OTP_RESEND_COOLDOWN_SECONDS * 1000).toISOString();
+
+      await cfg.db.createPendingSignup({
+        id: signupId,
+        email,
+        username: '',
+        displayName,
+        department: 'Management',
+        phone: '',
+        requestedRole: 'super_admin',
+        authMethod: 'EMAIL',
+        passwordHash: hashPasswordScrypt(password),
+        otpHash,
+        totpSecretEnc: null,
+        expiresAt,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+        resendAvailableAt,
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
       });
 
-      const otpResult = await issueOtpAndSend(req, {
-        userId: uid,
+      const delivered = await sender(email, code, 'signup_verify');
+      if (!delivered) {
+        res.status(503).json({ error: 'Unable to dispatch verification email right now.' });
+        return;
+      }
+
+      await logEvent(req, {
         userName: displayName,
         email,
-        purpose: 'login_2fa',
+        authMethod: 'EMAIL',
+        activityType: 'OTP_GENERATED',
+        activityStatus: 'Success',
+        remarks: 'First-run Super User signup verification OTP generated.',
       });
-      if (!otpResult.ok) {
-        res.status(otpResult.status).json({ error: otpResult.error });
-        return;
-      }
 
       res.json({
         mfaRequired: true,
-        challengeId: otpResult.sessionId,
-        maskedEmail: otpResult.maskedEmail,
-        expiresInSeconds: otpResult.expiresInSeconds,
-        resendCooldownSeconds: otpResult.resendCooldownSeconds,
+        authMethod: 'EMAIL',
+        signupId,
+        challengeId: signupId,
+        maskedEmail: maskEmail(email),
+        expiresInSeconds: OTP_EXPIRY_SECONDS,
+        resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
         maxAttempts: OTP_MAX_ATTEMPTS,
       });
     } catch (err) {
       console.error('Super Admin claim error:', err);
-      res.status(500).json({ error: 'Failed to initialize Super Admin password.' });
+      res.status(500).json({ error: 'Failed to initialize Super Admin setup.' });
     }
   });
 
-  // Register a new staff account directly in AWS PostgreSQL (enforces 12-char policy & mandatory 2FA OTP)
-  app.post('/api/auth/register', async (req: Request, res: Response) => {
-    if (!checkRateLimit(req, res, 10)) return;
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 100) : '';
+  // Step 1 of Strict Sign-Up: Choose exactly ONE method ('EMAIL' or 'AUTHENTICATOR').
+  // Account is NEVER created in users table until Step 2 verification succeeds!
+  async function handleSignupStart(req: Request, res: Response) {
+    if (!checkRateLimit(req, res, 12, 'signup_start')) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 100) : '';
+    const department = typeof body.department === 'string' ? body.department.trim().slice(0, 80) : 'Operations';
+    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : '';
+    const rawRole = typeof body.requestedRole === 'string' ? body.requestedRole.trim() : 'viewer';
+    const requestedRole = rawRole === 'operator' ? 'operator' : 'viewer';
+
+    const methodCheck = validateSignupMethodChoice(body);
+    if (!methodCheck.ok) {
+      await logEvent(req, {
+        email: email.includes('@') ? email : '',
+        userName: displayName,
+        activityType: 'SIGNUP_FAILED',
+        activityStatus: 'Failed',
+        remarks: methodCheck.error,
+      });
+      res.status(400).json({ error: methodCheck.error });
+      return;
+    }
+    const authMethod = methodCheck.authMethod;
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'Valid corporate email address is required.' });
@@ -534,62 +733,490 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       res.status(403).json({ error: 'Use Super Admin Setup or Sign In for the designated Super User email.' });
       return;
     }
-    const pwdError = validateNewPassword(password, undefined, email);
-    if (pwdError) {
-      res.status(400).json({ error: pwdError });
-      return;
-    }
-    if (!getEmailSender(cfg)) {
-      res.status(503).json({
-        error:
-          'Outbound email delivery (SMTP) is required for mandatory two-step verification before registering an account.',
+    if (username && !/^[a-zA-Z0-9._-]{3,40}$/.test(username)) {
+      res.status(400).json({
+        error: 'Username must be 3 to 40 characters and use only letters, numbers, dots, underscores, or hyphens.',
       });
       return;
     }
 
     try {
-      const existing = await cfg.db.getUserPasswordRecordByEmail(email);
-      if (existing && existing.passwordHash && existing.passwordHash.startsWith('scrypt$')) {
+      const existingByEmail = await cfg.db.getUserPasswordRecordByEmail(email);
+      if (existingByEmail) {
+        await logEvent(req, {
+          email,
+          userName: displayName,
+          authMethod,
+          activityType: 'SIGNUP_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Sign-up rejected because email is already registered.',
+        });
         res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
         return;
       }
-
-      const uid = existing?.id || makeUidFromEmail(email);
-      const pwdHash = hashPasswordScrypt(password);
-      const safeName = displayName || email.split('@')[0];
-      await cfg.db.setUserPasswordHash(uid, email, pwdHash, safeName);
-      await cfg.db.upsertUserSecurityStatus(uid, {
-        failedLoginAttempts: 0,
-        lockedUntil: null,
-        lastPasswordChangedAt: new Date().toISOString(),
-      });
-
-      const otpResult = await issueOtpAndSend(req, {
-        userId: uid,
-        userName: String(existing?.data?.displayName || safeName),
-        email,
-        purpose: 'login_2fa',
-      });
-      if (!otpResult.ok) {
-        res.status(otpResult.status).json({ error: otpResult.error });
+      if (username && (await cfg.db.isUsernameTaken(username))) {
+        await logEvent(req, {
+          email,
+          userName: displayName,
+          authMethod,
+          activityType: 'SIGNUP_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Sign-up rejected because username is already taken.',
+        });
+        res.status(409).json({ error: 'This username is already taken. Please choose another.' });
         return;
       }
 
+      const safeName = displayName || email.split('@')[0];
+      const signupId = `sig_${crypto.randomBytes(16).toString('hex')}`;
+      const now = Date.now();
+
+      if (authMethod === 'EMAIL') {
+        const password = typeof body.password === 'string' ? body.password : '';
+        const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : undefined;
+        const pwdError = validateNewPassword(password, confirmPassword, email);
+        if (pwdError) {
+          await logEvent(req, {
+            email,
+            userName: safeName,
+            authMethod: 'EMAIL',
+            activityType: 'SIGNUP_FAILED',
+            activityStatus: 'Failed',
+            remarks: pwdError,
+          });
+          res.status(400).json({ error: pwdError });
+          return;
+        }
+
+        const sender = getEmailSender(cfg);
+        if (!sender) {
+          res.status(503).json({
+            error:
+              'Outbound email delivery (SMTP) is not configured. Email sign-up verification requires SMTP_HOST, SMTP_USER, and SMTP_PASS.',
+          });
+          return;
+        }
+
+        const code = String(crypto.randomInt(100_000, 1_000_000));
+        const otpHash = makeOtpHash(cfg.signingSecret, signupId, email, code);
+        const expiresAt = new Date(now + OTP_EXPIRY_SECONDS * 1000).toISOString();
+        const resendAvailableAt = new Date(now + OTP_RESEND_COOLDOWN_SECONDS * 1000).toISOString();
+
+        await cfg.db.createPendingSignup({
+          id: signupId,
+          email,
+          username,
+          displayName: safeName,
+          department: department || 'Operations',
+          phone,
+          requestedRole,
+          authMethod: 'EMAIL',
+          passwordHash: hashPasswordScrypt(password),
+          otpHash,
+          totpSecretEnc: null,
+          expiresAt,
+          maxAttempts: OTP_MAX_ATTEMPTS,
+          resendAvailableAt,
+          ipAddress: getClientIp(req),
+          userAgent: String(req.headers['user-agent'] || ''),
+        });
+
+        const delivered = await sender(email, code, 'signup_verify');
+        if (!delivered) {
+          res.status(503).json({ error: 'Unable to send email verification code right now.' });
+          return;
+        }
+
+        await logEvent(req, {
+          email,
+          userName: safeName,
+          authMethod: 'EMAIL',
+          activityType: 'OTP_GENERATED',
+          activityStatus: 'Success',
+          remarks: 'Pending EMAIL signup initiated; verification code dispatched (user record not yet created).',
+        });
+
+        res.json({
+          signupId,
+          challengeId: signupId,
+          authMethod: 'EMAIL',
+          verificationRequired: true,
+          maskedEmail: maskEmail(email),
+          expiresInSeconds: OTP_EXPIRY_SECONDS,
+          resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+          maxAttempts: OTP_MAX_ATTEMPTS,
+        });
+        return;
+      }
+
+      // AUTHENTICATOR path (NO password!)
+      const { secretBase32, qrDataUrl } = await createTotpSecretAndQr(email);
+      const totpSecretEnc = encryptTotpSecret(secretBase32, cfg.signingSecret);
+      const expiresAt = new Date(now + 15 * 60 * 1000).toISOString();
+      const resendAvailableAt = new Date(now).toISOString();
+
+      await cfg.db.createPendingSignup({
+        id: signupId,
+        email,
+        username,
+        displayName: safeName,
+        department: department || 'Operations',
+        phone,
+        requestedRole,
+        authMethod: 'AUTHENTICATOR',
+        passwordHash: '',
+        otpHash: '',
+        totpSecretEnc,
+        expiresAt,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+        resendAvailableAt,
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+      });
+
       res.json({
-        mfaRequired: true,
-        challengeId: otpResult.sessionId,
-        maskedEmail: otpResult.maskedEmail,
-        expiresInSeconds: otpResult.expiresInSeconds,
-        resendCooldownSeconds: otpResult.resendCooldownSeconds,
+        signupId,
+        challengeId: signupId,
+        authMethod: 'AUTHENTICATOR',
+        verificationRequired: true,
+        qrDataUrl,
+        secretBase32,
+        expiresInSeconds: 900,
         maxAttempts: OTP_MAX_ATTEMPTS,
       });
     } catch (err) {
-      console.error('Staff registration error:', err);
-      res.status(500).json({ error: 'Failed to create staff account.' });
+      console.error('Signup start error:', err);
+      res.status(500).json({ error: 'Unable to initiate account registration right now.' });
+    }
+  }
+
+  app.post('/api/auth/signup/start', handleSignupStart);
+  app.post('/api/auth/register', handleSignupStart);
+
+  app.post('/api/auth/signup/resend', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 10, 'signup_resend')) return;
+    const signupId = typeof req.body?.signupId === 'string' ? req.body.signupId.trim() : '';
+    if (!signupId) {
+      res.status(400).json({ error: 'Pending signup ID is required.' });
+      return;
+    }
+
+    try {
+      const pending = await cfg.db.getPendingSignup(signupId);
+      if (!pending || pending.consumedAt || pending.invalidatedAt) {
+        res.status(400).json({ error: 'Sign-up verification session has expired. Please start again.' });
+        return;
+      }
+      if (pending.authMethod !== 'EMAIL') {
+        res.status(400).json({ error: 'This sign-up uses an Authenticator App and does not issue email codes.' });
+        return;
+      }
+
+      const waitMs = Date.parse(pending.resendAvailableAt) - Date.now();
+      if (waitMs > 0) {
+        const waitSec = Math.ceil(waitMs / 1000);
+        res.status(429).json({
+          error: `Please wait ${waitSec} second${waitSec === 1 ? '' : 's'} before requesting a new code.`,
+          retryAfterSeconds: waitSec,
+        });
+        return;
+      }
+
+      const sender = getEmailSender(cfg);
+      if (!sender) {
+        res.status(503).json({ error: 'Outbound email delivery (SMTP) is not configured.' });
+        return;
+      }
+
+      const code = String(crypto.randomInt(100_000, 1_000_000));
+      const otpHash = makeOtpHash(cfg.signingSecret, signupId, pending.email, code);
+      const now = Date.now();
+      const expiresAt = new Date(now + OTP_EXPIRY_SECONDS * 1000).toISOString();
+      const resendAvailableAt = new Date(now + OTP_RESEND_COOLDOWN_SECONDS * 1000).toISOString();
+
+      await cfg.db.refreshPendingSignupEmailOtp(signupId, otpHash, expiresAt, resendAvailableAt);
+      const delivered = await sender(pending.email, code, 'signup_verify');
+      if (!delivered) {
+        res.status(503).json({ error: 'Unable to send verification code right now.' });
+        return;
+      }
+
+      await logEvent(req, {
+        email: pending.email,
+        userName: pending.displayName,
+        authMethod: 'EMAIL',
+        activityType: 'OTP_RESENT',
+        activityStatus: 'Success',
+        remarks: 'New sign-up email verification code issued; previous code invalidated.',
+      });
+
+      res.json({
+        signupId,
+        authMethod: 'EMAIL',
+        maskedEmail: maskEmail(pending.email),
+        expiresInSeconds: OTP_EXPIRY_SECONDS,
+        resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      });
+    } catch (err) {
+      console.error('Signup resend error:', err);
+      res.status(500).json({ error: 'Unable to resend sign-up verification code.' });
     }
   });
 
-  // Step 1: Sign in with Email or Username + Password -> ALWAYS triggers mandatory Email OTP 2FA
+  // Step 2 of Strict Sign-Up: Verify Email OTP OR Authenticator TOTP -> ONLY NOW creates user in users table
+  app.post('/api/auth/signup/verify', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 20, 'signup_verify')) return;
+    const signupId = typeof req.body?.signupId === 'string'
+      ? req.body.signupId.trim()
+      : typeof req.body?.challengeId === 'string'
+        ? req.body.challengeId.trim()
+        : '';
+    const code = typeof req.body?.code === 'string'
+      ? req.body.code.replace(/\s+/g, '')
+      : typeof req.body?.totpCode === 'string'
+        ? req.body.totpCode.replace(/\s+/g, '')
+        : '';
+    const submittedCredentialType =
+      typeof req.body?.credentialType === 'string' ? req.body.credentialType.trim().toUpperCase() : '';
+
+    if (!signupId || !/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter the 6-digit verification code.' });
+      return;
+    }
+
+    try {
+      const pending = await cfg.db.getPendingSignup(signupId);
+      if (!pending || pending.consumedAt || pending.invalidatedAt) {
+        res.status(401).json({ error: 'Sign-up verification session expired or invalid. Please start again.' });
+        return;
+      }
+      if (submittedCredentialType && submittedCredentialType !== pending.authMethod) {
+        res.status(400).json({ error: 'Verification code does not match selected sign-up method.' });
+        return;
+      }
+      if (Date.now() > Date.parse(pending.expiresAt)) {
+        await logEvent(req, {
+          email: pending.email,
+          userName: pending.displayName,
+          authMethod: pending.authMethod,
+          activityType: 'SIGNUP_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Pending signup expired before confirmation.',
+        });
+        res.status(401).json({ error: 'Verification session expired. Please register again.' });
+        return;
+      }
+      if (pending.attempts >= pending.maxAttempts) {
+        res.status(423).json({ error: 'Maximum verification attempts reached. Please start sign-up again.' });
+        return;
+      }
+
+      let verified = false;
+      if (pending.authMethod === 'EMAIL') {
+        const expectedHash = makeOtpHash(cfg.signingSecret, pending.id, pending.email, code);
+        verified = timingSafeHexEqual(expectedHash, pending.otpHash);
+      } else {
+        const secretBase32 = decryptTotpSecret(pending.totpSecretEnc, cfg.signingSecret);
+        if (secretBase32) {
+          verified = verifyTotpCode(secretBase32, pending.email, code);
+        }
+      }
+
+      if (!verified) {
+        const updated = await cfg.db.incrementPendingSignupAttempts(pending.id);
+        const remaining = Math.max(0, pending.maxAttempts - updated.attempts);
+        await logEvent(req, {
+          email: pending.email,
+          userName: pending.displayName,
+          authMethod: pending.authMethod,
+          activityType: 'SIGNUP_FAILED',
+          activityStatus: 'Failed',
+          remarks: `Incorrect sign-up ${pending.authMethod} verification code (${updated.attempts}/${pending.maxAttempts}).`,
+        });
+        if (updated.invalidated) {
+          res.status(423).json({
+            error: 'Maximum verification attempts reached. Please start sign-up again.',
+            remainingAttempts: 0,
+            sessionInvalidated: true,
+          });
+          return;
+        }
+        res.status(400).json({
+          error: `Incorrect 6-digit code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+          remainingAttempts: remaining,
+        });
+        return;
+      }
+
+      const isSuperAdminClaim =
+        pending.email === cfg.salesAdminEmail.toLowerCase() && pending.requestedRole === 'super_admin';
+      const assignedRole = isSuperAdminClaim
+        ? 'super_admin'
+        : pending.requestedRole === 'operator'
+          ? 'operator'
+          : 'viewer';
+      const uid = makeUidFromEmail(pending.email);
+      const nowIso = new Date().toISOString();
+      const recoverySet =
+        pending.authMethod === 'AUTHENTICATOR'
+          ? generateRecoveryCodeSet(cfg.signingSecret, 8)
+          : null;
+
+      const userProfile: Record<string, unknown> = {
+        uid,
+        id: uid,
+        email: pending.email,
+        username: pending.username || '',
+        displayName: pending.displayName || pending.email.split('@')[0],
+        department: isSuperAdminClaim ? 'Management' : pending.department || 'Operations',
+        phone: pending.phone || '',
+        role: assignedRole,
+        accountStatus: 'active',
+        authMethod: pending.authMethod,
+        twoFactorVerified: true,
+        twoFactorMethod: pending.authMethod === 'AUTHENTICATOR' ? 'totp' : 'email_otp',
+        twoFactorEnrolledAt: nowIso,
+        canAccessSalesOrder: isSuperAdminClaim || assignedRole === 'operator',
+        salesOrderAccessUpdatedBy: isSuperAdminClaim ? pending.email : 'system_onboarding',
+        salesOrderAccessUpdatedAt: nowIso,
+        canEditCustomerMaster: isSuperAdminClaim,
+        customerMasterAccessUpdatedBy: isSuperAdminClaim ? pending.email : '',
+        customerMasterAccessUpdatedAt: isSuperAdminClaim ? nowIso : '',
+        canEditItemMaster: isSuperAdminClaim,
+        itemMasterAccessUpdatedBy: isSuperAdminClaim ? pending.email : '',
+        itemMasterAccessUpdatedAt: isSuperAdminClaim ? nowIso : '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const createRes = await cfg.db.consumePendingSignupAndCreateUser({
+        signupId: pending.id,
+        uid,
+        userProfile,
+        passwordHash: pending.authMethod === 'EMAIL' ? pending.passwordHash : '',
+        totpSecretEnc: pending.authMethod === 'AUTHENTICATOR' ? pending.totpSecretEnc : null,
+        recoveryCodesHashes: recoverySet ? recoverySet.hashes : [],
+      });
+
+      if (!createRes.ok) {
+        await logEvent(req, {
+          email: pending.email,
+          userName: pending.displayName,
+          authMethod: pending.authMethod,
+          activityType: 'SIGNUP_FAILED',
+          activityStatus: 'Failed',
+          remarks: createRes.reason,
+        });
+        res.status(409).json({ error: createRes.reason });
+        return;
+      }
+
+      const exp = Date.now() + SESSION_DURATION_MS;
+      const token = signStaffToken(
+        {
+          typ: 'aws_staff_session',
+          uid,
+          email: pending.email,
+          displayName: String(userProfile.displayName),
+          tv: 1,
+          exp,
+        },
+        cfg.signingSecret
+      );
+
+      await logEvent(req, {
+        userId: uid,
+        userName: String(userProfile.displayName),
+        email: pending.email,
+        authMethod: pending.authMethod,
+        activityType: 'SIGNUP_SUCCESS',
+        activityStatus: 'Success',
+        remarks: `Account created and verified via ${pending.authMethod}.`,
+      });
+
+      res.json({
+        created: true,
+        token,
+        expiresAt: exp,
+        user: {
+          uid,
+          email: pending.email,
+          displayName: String(userProfile.displayName),
+          emailVerified: true,
+          authMethod: pending.authMethod,
+        },
+        ...(recoverySet ? { recoveryCodes: recoverySet.plainCodes } : {}),
+      });
+    } catch (err) {
+      console.error('Signup verify error:', err);
+      res.status(500).json({ error: 'Unable to complete sign-up verification right now.' });
+    }
+  });
+
+  // Login Step 1: Lookup stored authMethod by identifier (never reveals existence or authMethod for unknown identifiers)
+  app.post('/api/auth/login/lookup', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 25, 'login_lookup')) return;
+    const rawIdentifier =
+      typeof req.body?.identifier === 'string'
+        ? req.body.identifier
+        : typeof req.body?.email === 'string'
+          ? req.body.email
+          : '';
+    const identifier = rawIdentifier.trim().toLowerCase();
+
+    if (!identifier) {
+      res.status(400).json({ error: 'Email address or username is required.' });
+      return;
+    }
+
+    try {
+      const record = await cfg.db.findUserByEmailOrUsername(identifier);
+      if (!record) {
+        await logEvent(req, {
+          email: identifier.includes('@') ? identifier : '',
+          activityType: 'LOGIN_FAILED',
+          activityStatus: 'Failed',
+          remarks: `Sign-in identifier lookup failed for unrecognized identifier (${identifier.slice(0, 64)}).`,
+        });
+        res.status(401).json({ error: 'Invalid credentials.' });
+        return;
+      }
+
+      const hasCredential =
+        record.authMethod === 'AUTHENTICATOR'
+          ? Boolean(record.totpSecretEnc)
+          : Boolean(record.passwordHash && record.passwordHash.startsWith('scrypt$'));
+
+      if (!hasCredential) {
+        await logEvent(req, {
+          userId: record.id,
+          userName: String(record.data?.displayName || ''),
+          email: String(record.data?.email || ''),
+          authMethod: record.authMethod,
+          activityType: 'LOGIN_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Sign-in lookup blocked because primary credential is not initialized.',
+        });
+        res.status(401).json({ error: 'Invalid credentials.' });
+        return;
+      }
+
+      const email = String(record.data?.email || '').toLowerCase();
+      res.json({
+        authMethod: record.authMethod,
+        displayIdentifier: identifier.includes('@') ? maskEmail(email) : identifier,
+      });
+    } catch (err) {
+      if (isDatabaseConnectionError(err)) {
+        res.status(503).json({ error: 'Database temporarily unavailable. Please try again.' });
+        return;
+      }
+      console.error('Login lookup error:', err);
+      res.status(500).json({ error: 'Unable to verify sign-in details right now.' });
+    }
+  });
+
+  // Login Step 2: Strict single-method sign-in. Cross-method attempts are unconditionally rejected.
   app.post('/api/auth/login', async (req: Request, res: Response) => {
     if (!checkRateLimit(req, res, 15, 'login')) return;
     const rawIdentifier =
@@ -600,28 +1227,77 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           : '';
     const identifier = rawIdentifier.trim().toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const rawTotpCode =
+      typeof req.body?.totpCode === 'string'
+        ? req.body.totpCode
+        : typeof req.body?.code === 'string'
+          ? req.body.code
+          : '';
+    const totpCode = rawTotpCode.replace(/\s+/g, '');
+    const declaredType =
+      typeof req.body?.credentialType === 'string' ? req.body.credentialType.trim().toUpperCase() : '';
 
-    if (!identifier || !password) {
-      res.status(400).json({ error: 'Email or username and password are required.' });
+    if (!identifier) {
+      res.status(400).json({ error: 'Email or username is required.' });
       return;
     }
 
     try {
       const record = await cfg.db.findUserByEmailOrUsername(identifier);
-      if (!record || !record.passwordHash) {
+      if (!record) {
         await logEvent(req, {
           email: identifier.includes('@') ? identifier : '',
+          authMethod:
+            declaredType === 'AUTHENTICATOR' || (totpCode && !password)
+              ? 'AUTHENTICATOR'
+              : declaredType === 'EMAIL' || password
+                ? 'EMAIL'
+                : '',
           activityType: 'LOGIN_FAILED',
           activityStatus: 'Failed',
           remarks: `Failed login attempt for unrecognized identifier (${identifier.slice(0, 64)}).`,
         });
-        res.status(401).json({ error: 'Invalid email/username or password.' });
+        res.status(401).json({ error: 'Invalid credentials.' });
         return;
       }
 
       const uid = record.id;
       const email = String(record.data?.email || (identifier.includes('@') ? identifier : '')).toLowerCase();
       const displayName = String(record.data?.displayName || email.split('@')[0] || 'User');
+      const storedMethod = record.authMethod;
+
+      const hasPasswordInput = password.length > 0;
+      const hasTotpInput = totpCode.length > 0;
+      const attemptedMethod: PrimaryAuthMethod | '' =
+        declaredType === 'EMAIL' || declaredType === 'AUTHENTICATOR'
+          ? (declaredType as PrimaryAuthMethod)
+          : hasTotpInput && !hasPasswordInput
+            ? 'AUTHENTICATOR'
+            : hasPasswordInput && !hasTotpInput
+              ? 'EMAIL'
+              : '';
+
+      // Reject dual credentials or any credential-type mismatch against stored auth_method
+      if (
+        (hasPasswordInput && hasTotpInput) ||
+        (declaredType === 'EMAIL' && hasTotpInput) ||
+        (declaredType === 'AUTHENTICATOR' && hasPasswordInput) ||
+        (hasPasswordInput && storedMethod !== 'EMAIL') ||
+        (hasTotpInput && storedMethod !== 'AUTHENTICATOR') ||
+        (attemptedMethod && attemptedMethod !== storedMethod)
+      ) {
+        await logEvent(req, {
+          userId: uid,
+          userName: displayName,
+          email,
+          authMethod: attemptedMethod || storedMethod,
+          activityType: 'LOGIN_METHOD_MISMATCH',
+          activityStatus: 'Failed',
+          remarks: `Rejected cross-method login attempt (attempted ${attemptedMethod || 'MIXED'} on ${storedMethod} account).`,
+        });
+        res.status(403).json({ error: 'This account does not use this sign-in method.' });
+        return;
+      }
 
       // Check account suspension
       if (String(record.data?.accountStatus || '') === 'suspended') {
@@ -629,6 +1305,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: uid,
           userName: displayName,
           email,
+          authMethod: storedMethod,
           activityType: 'LOGIN_FAILED',
           activityStatus: 'Failed',
           remarks: 'Login blocked because account is suspended.',
@@ -645,6 +1322,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: uid,
           userName: displayName,
           email,
+          authMethod: storedMethod,
           activityType: 'LOGIN_FAILED',
           activityStatus: 'Failed',
           remarks: `Login blocked while account is temporarily locked (~${remainingMin} min remaining).`,
@@ -655,8 +1333,118 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         return;
       }
 
-      // Verify password against stored scrypt hash
-      if (!verifyPasswordScrypt(password, record.passwordHash)) {
+      if (storedMethod === 'AUTHENTICATOR') {
+        if (!/^\d{6}$/.test(totpCode)) {
+          res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
+          return;
+        }
+        const secretBase32 = decryptTotpSecret(record.totpSecretEnc, cfg.signingSecret);
+        if (!secretBase32 || !verifyTotpCode(secretBase32, email, totpCode)) {
+          const prevAttempts =
+            secStatus.lockedUntil && Date.now() >= Date.parse(secStatus.lockedUntil)
+              ? 0
+              : secStatus.failedLoginAttempts;
+          const nextAttempts = prevAttempts + 1;
+
+          if (nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+            const lockedUntilIso = new Date(Date.now() + ACCOUNT_LOCKOUT_MS).toISOString();
+            await cfg.db.upsertUserSecurityStatus(uid, {
+              failedLoginAttempts: nextAttempts,
+              lockedUntil: lockedUntilIso,
+            });
+            await logEvent(req, {
+              userId: uid,
+              userName: displayName,
+              email,
+              authMethod: 'AUTHENTICATOR',
+              activityType: 'LOGIN_FAILED',
+              activityStatus: 'Failed',
+              remarks: `Invalid authenticator TOTP code (${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS} failures).`,
+            });
+            await logEvent(req, {
+              userId: uid,
+              userName: displayName,
+              email,
+              authMethod: 'AUTHENTICATOR',
+              activityType: 'ACCOUNT_LOCKED',
+              activityStatus: 'Failed',
+              remarks: `Account temporarily locked for 15 minutes after ${nextAttempts} consecutive failed authenticator attempts.`,
+            });
+            res.status(423).json({
+              error: 'Account temporarily locked for 15 minutes due to excessive failed login attempts.',
+            });
+            return;
+          }
+
+          await cfg.db.upsertUserSecurityStatus(uid, {
+            failedLoginAttempts: nextAttempts,
+            lockedUntil: null,
+          });
+          await logEvent(req, {
+            userId: uid,
+            userName: displayName,
+            email,
+            authMethod: 'AUTHENTICATOR',
+            activityType: 'LOGIN_FAILED',
+            activityStatus: 'Failed',
+            remarks: `Invalid authenticator TOTP code (${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS} attempts before temporary lock).`,
+          });
+          res.status(401).json({ error: 'Invalid authenticator verification code.' });
+          return;
+        }
+
+        const updatedSec = await cfg.db.upsertUserSecurityStatus(uid, {
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          lastLoginAt: new Date().toISOString(),
+        });
+
+        const exp = Date.now() + SESSION_DURATION_MS;
+        const token = signStaffToken(
+          {
+            typ: 'aws_staff_session',
+            uid,
+            email,
+            displayName,
+            tv: updatedSec.tokenVersion,
+            exp,
+          },
+          cfg.signingSecret
+        );
+
+        await logEvent(req, {
+          userId: uid,
+          userName: displayName,
+          email,
+          authMethod: 'AUTHENTICATOR',
+          activityType: 'LOGIN_SUCCESS',
+          activityStatus: 'Success',
+          remarks: 'Authenticated exclusively with primary Authenticator App (TOTP).',
+        });
+
+        res.json({
+          mfaRequired: false,
+          authMethod: 'AUTHENTICATOR',
+          token,
+          expiresAt: exp,
+          user: {
+            uid,
+            email,
+            displayName,
+            emailVerified: true,
+            authMethod: 'AUTHENTICATOR',
+          },
+        });
+        return;
+      }
+
+      // EMAIL path: requires password and triggers Email OTP
+      if (!hasPasswordInput) {
+        res.status(400).json({ error: 'Password is required.' });
+        return;
+      }
+
+      if (!record.passwordHash || !verifyPasswordScrypt(password, record.passwordHash)) {
         const prevAttempts =
           secStatus.lockedUntil && Date.now() >= Date.parse(secStatus.lockedUntil)
             ? 0
@@ -673,6 +1461,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
             userId: uid,
             userName: displayName,
             email,
+            authMethod: 'EMAIL',
             activityType: 'LOGIN_FAILED',
             activityStatus: 'Failed',
             remarks: `Invalid password (${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS} consecutive failures).`,
@@ -681,6 +1470,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
             userId: uid,
             userName: displayName,
             email,
+            authMethod: 'EMAIL',
             activityType: 'ACCOUNT_LOCKED',
             activityStatus: 'Failed',
             remarks: `Account temporarily locked for 15 minutes after ${nextAttempts} consecutive failed login attempts.`,
@@ -699,15 +1489,15 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: uid,
           userName: displayName,
           email,
+          authMethod: 'EMAIL',
           activityType: 'LOGIN_FAILED',
           activityStatus: 'Failed',
           remarks: `Invalid password (${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS} attempts before temporary lock).`,
         });
-        res.status(401).json({ error: 'Invalid email/username or password.' });
+        res.status(401).json({ error: 'Invalid credentials.' });
         return;
       }
 
-      // Reset consecutive failed password counter on valid password; still do NOT issue session token!
       if (secStatus.failedLoginAttempts > 0 || secStatus.lockedUntil) {
         await cfg.db.upsertUserSecurityStatus(uid, {
           failedLoginAttempts: 0,
@@ -728,6 +1518,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
 
       res.json({
         mfaRequired: true,
+        authMethod: 'EMAIL',
         challengeId: otpResult.sessionId,
         maskedEmail: otpResult.maskedEmail,
         expiresInSeconds: otpResult.expiresInSeconds,
@@ -770,9 +1561,13 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         return;
       }
 
-      const userDoc = await cfg.db.getDoc(`users/${prev.userId}`);
-      const userName = String(userDoc?.data?.displayName || prev.email.split('@')[0]);
-      if (String(userDoc?.data?.accountStatus || '') === 'suspended') {
+      const userCred = await cfg.db.getUserCredentialById(prev.userId);
+      if (userCred && userCred.authMethod !== 'EMAIL') {
+        res.status(403).json({ error: 'This account does not use this sign-in method.' });
+        return;
+      }
+      const userName = String(userCred?.data?.displayName || prev.email.split('@')[0]);
+      if (String(userCred?.data?.accountStatus || '') === 'suspended') {
         res.status(403).json({ error: 'Your account has been suspended by the Super User.' });
         return;
       }
@@ -791,6 +1586,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
 
       res.json({
         mfaRequired: true,
+        authMethod: 'EMAIL',
         challengeId: otpResult.sessionId,
         maskedEmail: otpResult.maskedEmail,
         expiresInSeconds: otpResult.expiresInSeconds,
@@ -821,10 +1617,24 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         return;
       }
 
-      const userDoc = await cfg.db.getDoc(`users/${session.userId}`);
-      const userName = String(userDoc?.data?.displayName || session.email.split('@')[0]);
+      const userCred = await cfg.db.getUserCredentialById(session.userId);
+      if (userCred && userCred.authMethod !== 'EMAIL') {
+        await logEvent(req, {
+          userId: session.userId,
+          userName: String(userCred.data?.displayName || ''),
+          email: session.email,
+          authMethod: 'EMAIL',
+          activityType: 'LOGIN_METHOD_MISMATCH',
+          activityStatus: 'Failed',
+          remarks: 'Blocked email OTP completion for an AUTHENTICATOR account.',
+        });
+        res.status(403).json({ error: 'This account does not use this sign-in method.' });
+        return;
+      }
 
-      if (String(userDoc?.data?.accountStatus || '') === 'suspended') {
+      const userName = String(userCred?.data?.displayName || session.email.split('@')[0]);
+
+      if (String(userCred?.data?.accountStatus || '') === 'suspended') {
         res.status(403).json({ error: 'Your account has been suspended by the Super User.' });
         return;
       }
@@ -843,6 +1653,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: session.userId,
           userName,
           email: session.email,
+          authMethod: 'EMAIL',
           activityType: 'OTP_EXPIRED',
           activityStatus: 'Failed',
           remarks: 'Expired sign-in OTP submitted after 5-minute validity window.',
@@ -864,6 +1675,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: session.userId,
           userName,
           email: session.email,
+          authMethod: 'EMAIL',
           activityType: 'OTP_INCORRECT',
           activityStatus: 'Failed',
           remarks: updated.invalidated
@@ -915,6 +1727,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         userId: session.userId,
         userName,
         email: session.email,
+        authMethod: 'EMAIL',
         activityType: 'OTP_VERIFIED',
         activityStatus: 'Success',
         remarks: 'Sign-in two-step verification OTP verified successfully.',
@@ -923,19 +1736,22 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         userId: session.userId,
         userName,
         email: session.email,
+        authMethod: 'EMAIL',
         activityType: 'LOGIN_SUCCESS',
         activityStatus: 'Success',
-        remarks: 'Authenticated with password and mandatory email OTP.',
+        remarks: 'Authenticated with EMAIL primary method (password + email verification OTP).',
       });
 
       res.json({
         token,
         expiresAt: exp,
+        authMethod: 'EMAIL',
         user: {
           uid: session.userId,
           email: session.email,
           displayName: userName,
           emailVerified: true,
+          authMethod: 'EMAIL',
         },
       });
     } catch (err) {
@@ -982,6 +1798,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       const userEmail = record ? String(record.data?.email || '').toLowerCase() : '';
       const isEligible = Boolean(
         record &&
+          record.authMethod === 'EMAIL' &&
           userEmail &&
           String(record.data?.accountStatus || '') !== 'suspended' &&
           record.passwordHash
@@ -1000,9 +1817,13 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         });
         await logEvent(req, {
           email: identifier.includes('@') ? identifier : '',
+          authMethod: record?.authMethod || '',
           activityType: 'FORGOT_PASSWORD_INITIATED',
           activityStatus: 'Failed',
-          remarks: 'Password recovery requested for unrecognized or ineligible identifier.',
+          remarks:
+            record && record.authMethod !== 'EMAIL'
+              ? 'Password recovery skipped because account uses AUTHENTICATOR method.'
+              : 'Password recovery requested for unrecognized or ineligible identifier.',
         });
         res.json({
           ...neutralResponse,
@@ -1016,6 +1837,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         userId: record.id,
         userName: displayName,
         email: userEmail,
+        authMethod: 'EMAIL',
         activityType: 'FORGOT_PASSWORD_INITIATED',
         activityStatus: 'Success',
         remarks: 'Self-service password recovery initiated.',
@@ -1306,6 +2128,18 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
       }
 
       const userRec = await cfg.db.getUserPasswordRecordByEmail(recovery.email);
+      if (!userRec || userRec.authMethod !== 'EMAIL') {
+        await logEvent(req, {
+          userId: recovery.userId,
+          email: recovery.email,
+          authMethod: userRec?.authMethod || '',
+          activityType: 'PASSWORD_RESET_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Password reset blocked because account does not use EMAIL authentication.',
+        });
+        res.status(403).json({ error: 'This account does not use this sign-in method.' });
+        return;
+      }
       const userName = String(userRec?.data?.displayName || recovery.email.split('@')[0]);
 
       const pwdError = validateNewPassword(newPassword, confirmPassword, recovery.email);
@@ -1314,6 +2148,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: recovery.userId,
           userName,
           email: recovery.email,
+          authMethod: 'EMAIL',
           activityType: 'PASSWORD_RESET_FAILED',
           activityStatus: 'Failed',
           remarks: `Password reset rejected: ${pwdError}`,
@@ -1327,6 +2162,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: recovery.userId,
           userName,
           email: recovery.email,
+          authMethod: 'EMAIL',
           activityType: 'PASSWORD_RESET_FAILED',
           activityStatus: 'Failed',
           remarks: 'Password reset rejected because new password matches current password.',
@@ -1355,6 +2191,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         userId: recovery.userId,
         userName,
         email: recovery.email,
+        authMethod: 'EMAIL',
         activityType: 'PASSWORD_RESET_COMPLETED',
         activityStatus: 'Success',
         remarks: 'Password successfully reset via verified email OTP recovery.',
@@ -1363,6 +2200,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         userId: recovery.userId,
         userName,
         email: recovery.email,
+        authMethod: 'EMAIL',
         activityType: 'SESSIONS_INVALIDATED',
         activityStatus: 'Success',
         remarks: `All active sessions invalidated following password reset (token version bumped to ${secAfter.tokenVersion}).`,
@@ -1376,6 +2214,490 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
     } catch (err) {
       console.error('Password reset confirm error:', err);
       res.status(500).json({ error: 'Unable to reset password right now.' });
+    }
+  });
+
+  // ============================================================================
+  // Lost Authenticator Recovery (Recovery Codes -> Re-bind new TOTP Secret ONLY)
+  // Recovery codes can NEVER sign in directly in place of TOTP.
+  // ============================================================================
+  app.post('/api/auth/authenticator-recovery/start', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 10, 'totp_recovery_start')) return;
+    const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier : '';
+    const identifier = rawIdentifier.trim().toLowerCase();
+    const recoveryCode = typeof req.body?.recoveryCode === 'string' ? req.body.recoveryCode : '';
+
+    if (!identifier || !recoveryCode.trim()) {
+      res.status(400).json({ error: 'Email or username and a valid recovery code are required.' });
+      return;
+    }
+
+    try {
+      const record = await cfg.db.findUserByEmailOrUsername(identifier);
+      if (!record) {
+        await logEvent(req, {
+          email: identifier.includes('@') ? identifier : '',
+          authMethod: 'AUTHENTICATOR',
+          activityType: 'LOGIN_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Authenticator recovery failed for unrecognized identifier.',
+        });
+        res.status(401).json({ error: 'Invalid credentials or recovery code.' });
+        return;
+      }
+
+      const email = String(record.data?.email || '').toLowerCase();
+      const displayName = String(record.data?.displayName || email.split('@')[0]);
+
+      if (record.authMethod !== 'AUTHENTICATOR') {
+        await logEvent(req, {
+          userId: record.id,
+          userName: displayName,
+          email,
+          authMethod: 'AUTHENTICATOR',
+          activityType: 'LOGIN_METHOD_MISMATCH',
+          activityStatus: 'Failed',
+          remarks: 'Authenticator recovery rejected because account does not use Authenticator App.',
+        });
+        res.status(403).json({ error: 'This account does not use this sign-in method.' });
+        return;
+      }
+
+      if (String(record.data?.accountStatus || '') === 'suspended') {
+        res.status(403).json({ error: 'Your account has been suspended by the Super User.' });
+        return;
+      }
+
+      const codeHash = hashRecoveryCode(cfg.signingSecret, recoveryCode);
+      const consumed = await cfg.db.consumeSingleRecoveryCode(record.id, codeHash);
+      if (!consumed.ok) {
+        await logEvent(req, {
+          userId: record.id,
+          userName: displayName,
+          email,
+          authMethod: 'AUTHENTICATOR',
+          activityType: 'LOGIN_FAILED',
+          activityStatus: 'Failed',
+          remarks: 'Invalid or already-used authenticator recovery code submitted.',
+        });
+        res.status(401).json({ error: 'Invalid credentials or recovery code.' });
+        return;
+      }
+
+      const { secretBase32, qrDataUrl } = await createTotpSecretAndQr(email);
+      const newTotpSecretEnc = encryptTotpSecret(secretBase32, cfg.signingSecret);
+      const rebindId = `reb_${crypto.randomBytes(16).toString('hex')}`;
+      const expiresAt = new Date(Date.now() + RESET_PROOF_EXPIRY_MS).toISOString();
+
+      await cfg.db.createPasswordRecoveryRequest({
+        id: rebindId,
+        userId: record.id,
+        identifier,
+        email,
+        otpSessionId: null,
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+      });
+      await cfg.db.updatePasswordRecoveryRequest(rebindId, {
+        status: 'otp_verified',
+        verifiedAt: new Date().toISOString(),
+        resetProofHash: newTotpSecretEnc,
+        proofExpiresAt: expiresAt,
+      });
+
+      res.json({
+        rebindId,
+        qrDataUrl,
+        secretBase32,
+        expiresInSeconds: Math.floor(RESET_PROOF_EXPIRY_MS / 1000),
+        remainingRecoveryCodes: consumed.remainingCount,
+      });
+    } catch (err) {
+      console.error('Authenticator recovery start error:', err);
+      res.status(500).json({ error: 'Unable to initiate authenticator device recovery.' });
+    }
+  });
+
+  app.post('/api/auth/authenticator-recovery/complete', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 15, 'totp_recovery_complete')) return;
+    const rebindId = typeof req.body?.rebindId === 'string' ? req.body.rebindId.trim() : '';
+    const totpCode = typeof req.body?.totpCode === 'string'
+      ? req.body.totpCode.replace(/\s+/g, '')
+      : typeof req.body?.code === 'string'
+        ? req.body.code.replace(/\s+/g, '')
+        : '';
+
+    if (!rebindId || !/^\d{6}$/.test(totpCode)) {
+      res.status(400).json({ error: 'Enter the 6-digit code from your newly scanned authenticator app.' });
+      return;
+    }
+
+    try {
+      const reqRow = await cfg.db.getPasswordRecoveryRequest(rebindId);
+      if (
+        !reqRow ||
+        !reqRow.userId ||
+        reqRow.status !== 'otp_verified' ||
+        !reqRow.resetProofHash ||
+        !reqRow.proofExpiresAt ||
+        Date.now() > Date.parse(reqRow.proofExpiresAt)
+      ) {
+        res.status(401).json({ error: 'Authenticator re-bind session has expired or is invalid. Please start again.' });
+        return;
+      }
+
+      const secretBase32 = decryptTotpSecret(reqRow.resetProofHash, cfg.signingSecret);
+      if (!secretBase32 || !verifyTotpCode(secretBase32, reqRow.email, totpCode)) {
+        res.status(400).json({
+          error: 'Invalid 6-digit code for the new QR setup. Check your authenticator clock and try again.',
+        });
+        return;
+      }
+
+      const freshCodes = generateRecoveryCodeSet(cfg.signingSecret, 8);
+      const secStatus = await cfg.db.rebindUserTotpAndRecoveryCodes(
+        reqRow.userId,
+        reqRow.resetProofHash,
+        freshCodes.hashes
+      );
+
+      await cfg.db.updatePasswordRecoveryRequest(rebindId, {
+        status: 'completed',
+        completedAt: new Date().toISOString(),
+        invalidatedAt: new Date().toISOString(),
+        resetProofHash: null,
+      });
+
+      const userCred = await cfg.db.getUserCredentialById(reqRow.userId);
+      const userName = String(userCred?.data?.displayName || reqRow.email.split('@')[0]);
+
+      await logEvent(req, {
+        userId: reqRow.userId,
+        userName,
+        email: reqRow.email,
+        authMethod: 'AUTHENTICATOR',
+        activityType: 'TOTP_RECOVERY_REBOUND',
+        activityStatus: 'Success',
+        remarks: 'Lost authenticator re-bound to a new TOTP secret via single-use recovery code; fresh recovery codes generated.',
+      });
+      await logEvent(req, {
+        userId: reqRow.userId,
+        userName,
+        email: reqRow.email,
+        authMethod: 'AUTHENTICATOR',
+        activityType: 'SESSIONS_INVALIDATED',
+        activityStatus: 'Success',
+        remarks: `Previous sessions invalidated after authenticator re-bind (token version bumped to ${secStatus.tokenVersion}).`,
+      });
+
+      res.json({
+        rebound: true,
+        recoveryCodes: freshCodes.plainCodes,
+        message: 'New authenticator bound and previous sessions signed out. Save your new recovery codes and sign in with your authenticator app.',
+      });
+    } catch (err) {
+      console.error('Authenticator recovery complete error:', err);
+      res.status(500).json({ error: 'Unable to complete authenticator re-bind.' });
+    }
+  });
+
+  // ============================================================================
+  // Authenticated Account Settings: Change Primary Authentication Method
+  // Strictly requires active session + current-method re-auth + new-method verification.
+  // Clears the old credential atomically upon confirmation.
+  // ============================================================================
+  app.post('/api/auth/change-method/verify-current', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 10, 'change_method_start')) return;
+    const authRes = await verifyBearerStaffIdentity(req, cfg);
+    if (!authRes.ok) {
+      res.status(authRes.status).json({ error: authRes.error, code: authRes.code });
+      return;
+    }
+
+    try {
+      const userRec = await cfg.db.getUserCredentialById(authRes.identity.uid);
+      if (!userRec) {
+        res.status(404).json({ error: 'Account profile not found.' });
+        return;
+      }
+
+      const fromMethod = userRec.authMethod;
+      const toMethod: PrimaryAuthMethod = fromMethod === 'EMAIL' ? 'AUTHENTICATOR' : 'EMAIL';
+      const requestedTarget =
+        typeof req.body?.targetMethod === 'string' ? req.body.targetMethod.trim().toUpperCase() : '';
+      if (requestedTarget && requestedTarget !== toMethod) {
+        res.status(400).json({ error: `Your account already uses ${fromMethod}. Switch target must be ${toMethod}.` });
+        return;
+      }
+
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const currentTotpCode =
+        typeof req.body?.currentTotpCode === 'string' ? req.body.currentTotpCode.replace(/\s+/g, '') : '';
+      const userEmail = String(userRec.data?.email || authRes.identity.email).toLowerCase();
+      const userName = String(userRec.data?.displayName || authRes.identity.displayName);
+
+      if (fromMethod === 'EMAIL') {
+        if (currentTotpCode) {
+          res.status(403).json({ error: 'This account does not use this sign-in method.' });
+          return;
+        }
+        if (!currentPassword || !verifyPasswordScrypt(currentPassword, userRec.passwordHash)) {
+          await logEvent(req, {
+            userId: userRec.id,
+            userName,
+            email: userEmail,
+            authMethod: 'EMAIL',
+            activityType: 'LOGIN_FAILED',
+            activityStatus: 'Failed',
+            remarks: 'Current password re-authentication failed while initiating auth method switch.',
+          });
+          res.status(401).json({ error: 'Current password is incorrect.' });
+          return;
+        }
+      } else {
+        if (currentPassword) {
+          res.status(403).json({ error: 'This account does not use this sign-in method.' });
+          return;
+        }
+        const currentSecret = decryptTotpSecret(userRec.totpSecretEnc, cfg.signingSecret);
+        if (!currentSecret || !verifyTotpCode(currentSecret, userEmail, currentTotpCode)) {
+          await logEvent(req, {
+            userId: userRec.id,
+            userName,
+            email: userEmail,
+            authMethod: 'AUTHENTICATOR',
+            activityType: 'LOGIN_FAILED',
+            activityStatus: 'Failed',
+            remarks: 'Current authenticator re-authentication failed while initiating auth method switch.',
+          });
+          res.status(401).json({ error: 'Current 6-digit authenticator code is incorrect.' });
+          return;
+        }
+      }
+
+      const changeId = `chg_${crypto.randomBytes(16).toString('hex')}`;
+      const now = Date.now();
+
+      if (toMethod === 'AUTHENTICATOR') {
+        if (typeof req.body?.newPassword === 'string' && req.body.newPassword.length > 0) {
+          res.status(400).json({ error: 'Cannot set a password when switching to Authenticator App.' });
+          return;
+        }
+        const { secretBase32, qrDataUrl } = await createTotpSecretAndQr(userEmail);
+        const newTotpSecretEnc = encryptTotpSecret(secretBase32, cfg.signingSecret);
+        const expiresAt = new Date(now + RESET_PROOF_EXPIRY_MS).toISOString();
+
+        await cfg.db.createMethodChangeRequest({
+          id: changeId,
+          userId: userRec.id,
+          fromMethod,
+          toMethod,
+          newPasswordHash: '',
+          newTotpSecretEnc,
+          otpHash: '',
+          expiresAt,
+          resendAvailableAt: new Date(now).toISOString(),
+          ipAddress: getClientIp(req),
+          userAgent: String(req.headers['user-agent'] || ''),
+        });
+
+        res.json({
+          changeId,
+          fromMethod,
+          toMethod,
+          qrDataUrl,
+          secretBase32,
+          expiresInSeconds: Math.floor(RESET_PROOF_EXPIRY_MS / 1000),
+          maxAttempts: OTP_MAX_ATTEMPTS,
+        });
+        return;
+      }
+
+      // Switching AUTHENTICATOR -> EMAIL
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+      const pwdError = validateNewPassword(newPassword, confirmPassword, userEmail);
+      if (pwdError) {
+        res.status(400).json({ error: pwdError });
+        return;
+      }
+
+      const sender = getEmailSender(cfg);
+      if (!sender) {
+        res.status(503).json({
+          error:
+            'Outbound email delivery (SMTP) is required to verify switching to Email authentication.',
+        });
+        return;
+      }
+
+      const code = String(crypto.randomInt(100_000, 1_000_000));
+      const otpHash = makeOtpHash(cfg.signingSecret, changeId, userRec.id, code);
+      const expiresAt = new Date(now + OTP_EXPIRY_SECONDS * 1000).toISOString();
+      const resendAvailableAt = new Date(now + OTP_RESEND_COOLDOWN_SECONDS * 1000).toISOString();
+
+      await cfg.db.createMethodChangeRequest({
+        id: changeId,
+        userId: userRec.id,
+        fromMethod,
+        toMethod,
+        newPasswordHash: hashPasswordScrypt(newPassword),
+        newTotpSecretEnc: null,
+        otpHash,
+        expiresAt,
+        resendAvailableAt,
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+      });
+
+      const delivered = await sender(userEmail, code, 'method_change');
+      if (!delivered) {
+        res.status(503).json({ error: 'Unable to send email verification code right now.' });
+        return;
+      }
+
+      await logEvent(req, {
+        userId: userRec.id,
+        userName,
+        email: userEmail,
+        authMethod: 'EMAIL',
+        activityType: 'OTP_GENERATED',
+        activityStatus: 'Success',
+        remarks: 'Email verification OTP dispatched for authenticated auth method change.',
+      });
+
+      res.json({
+        changeId,
+        fromMethod,
+        toMethod,
+        maskedEmail: maskEmail(userEmail),
+        expiresInSeconds: OTP_EXPIRY_SECONDS,
+        resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+      });
+    } catch (err) {
+      console.error('Change auth method start error:', err);
+      res.status(500).json({ error: 'Unable to start authentication method change right now.' });
+    }
+  });
+
+  app.post('/api/auth/change-method/confirm', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, res, 15, 'change_method_confirm')) return;
+    const authRes = await verifyBearerStaffIdentity(req, cfg);
+    if (!authRes.ok) {
+      res.status(authRes.status).json({ error: authRes.error, code: authRes.code });
+      return;
+    }
+
+    const changeId = typeof req.body?.changeId === 'string' ? req.body.changeId.trim() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\s+/g, '') : '';
+    if (!changeId || !/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter the 6-digit verification code to confirm switching methods.' });
+      return;
+    }
+
+    try {
+      const reqRow = await cfg.db.getMethodChangeRequest(changeId);
+      if (
+        !reqRow ||
+        reqRow.userId !== authRes.identity.uid ||
+        reqRow.completedAt ||
+        reqRow.invalidatedAt ||
+        Date.now() > Date.parse(reqRow.expiresAt)
+      ) {
+        res.status(401).json({ error: 'Authentication method change session expired or invalid. Please try again.' });
+        return;
+      }
+      if (reqRow.attempts >= reqRow.maxAttempts) {
+        res.status(423).json({ error: 'Maximum incorrect verification attempts exceeded.' });
+        return;
+      }
+
+      const userRec = await cfg.db.getUserCredentialById(authRes.identity.uid);
+      if (!userRec) {
+        res.status(404).json({ error: 'Account profile not found.' });
+        return;
+      }
+      const userEmail = String(userRec.data?.email || authRes.identity.email).toLowerCase();
+      const userName = String(userRec.data?.displayName || authRes.identity.displayName);
+
+      let verified = false;
+      if (reqRow.toMethod === 'AUTHENTICATOR') {
+        const secretBase32 = decryptTotpSecret(reqRow.newTotpSecretEnc, cfg.signingSecret);
+        if (secretBase32) {
+          verified = verifyTotpCode(secretBase32, userEmail, code);
+        }
+      } else {
+        const expectedHash = makeOtpHash(cfg.signingSecret, reqRow.id, reqRow.userId, code);
+        verified = timingSafeHexEqual(expectedHash, reqRow.otpHash);
+      }
+
+      if (!verified) {
+        const updated = await cfg.db.incrementMethodChangeAttempts(reqRow.id);
+        const remaining = Math.max(0, reqRow.maxAttempts - updated.attempts);
+        res.status(updated.invalidated ? 423 : 400).json({
+          error: updated.invalidated
+            ? 'Maximum verification attempts reached. Please restart the method change.'
+            : `Incorrect verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+          remainingAttempts: remaining,
+        });
+        return;
+      }
+
+      const recoverySet =
+        reqRow.toMethod === 'AUTHENTICATOR'
+          ? generateRecoveryCodeSet(cfg.signingSecret, 8)
+          : null;
+
+      const switched = await cfg.db.completeAuthMethodChange({
+        changeId: reqRow.id,
+        userId: reqRow.userId,
+        toMethod: reqRow.toMethod,
+        newPasswordHash: reqRow.newPasswordHash,
+        newTotpSecretEnc: reqRow.newTotpSecretEnc,
+        recoveryCodesHashes: recoverySet ? recoverySet.hashes : [],
+      });
+
+      if (!switched.ok) {
+        res.status(409).json({ error: switched.reason });
+        return;
+      }
+
+      const exp = Date.now() + SESSION_DURATION_MS;
+      const newToken = signStaffToken(
+        {
+          typ: 'aws_staff_session',
+          uid: reqRow.userId,
+          email: userEmail,
+          displayName: userName,
+          tv: switched.securityStatus.tokenVersion,
+          exp,
+        },
+        cfg.signingSecret
+      );
+
+      await logEvent(req, {
+        userId: reqRow.userId,
+        userName,
+        email: userEmail,
+        authMethod: reqRow.toMethod,
+        activityType: 'AUTH_METHOD_CHANGED',
+        activityStatus: 'Success',
+        remarks: `Authentication method permanently switched from ${reqRow.fromMethod} to ${reqRow.toMethod}; previous credentials cleared and older sessions invalidated.`,
+      });
+
+      res.json({
+        changed: true,
+        authMethod: reqRow.toMethod,
+        twoFactorMethod: reqRow.toMethod === 'AUTHENTICATOR' ? 'totp' : 'email_otp',
+        token: newToken,
+        expiresAt: exp,
+        ...(recoverySet ? { recoveryCodes: recoverySet.plainCodes } : {}),
+      });
+    } catch (err) {
+      console.error('Change auth method confirm error:', err);
+      res.status(500).json({ error: 'Unable to complete authentication method change.' });
     }
   });
 
@@ -1485,6 +2807,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
         { header: 'User ID', key: 'userId', width: 28 },
         { header: 'User Name', key: 'userName', width: 24 },
         { header: 'Email', key: 'email', width: 30 },
+        { header: 'Auth Method', key: 'authMethod', width: 16 },
         { header: 'Activity Type', key: 'activityType', width: 28 },
         { header: 'Activity Status', key: 'activityStatus', width: 14 },
         { header: 'Date (UTC+05:30)', key: 'dateSriLanka', width: 18 },
@@ -1501,6 +2824,7 @@ export function mountAwsAuthRoutes(app: Express, cfg: AwsAuthConfig) {
           userId: row.userId || '—',
           userName: row.userName || '—',
           email: row.email || '—',
+          authMethod: row.authMethod || '—',
           activityType:
             AUTH_ACTIVITY_LABELS[row.activityType as AuthActivityType] || row.activityType,
           activityStatus: row.activityStatus,

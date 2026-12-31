@@ -2,18 +2,27 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch, parseApiJson } from '../lib/apiUrl';
 import {
   claimSuperAdminWithAwsPassword,
+  completeAuthenticatorRecovery,
   confirmAwsPasswordReset,
   consumeSignOutNotice,
   fetchAwsAuthStatus,
-  registerWithAwsPassword,
+  finalizePendingAwsSession,
+  lookupLoginMethod,
   requestAwsPasswordReset,
   resendAwsPasswordResetOtp,
+  resendAwsSignupOtp,
   resendLoginOtp,
+  signInWithAwsAuthenticator,
   signInWithAwsPassword,
   signOut,
+  startAuthenticatorRecovery,
+  startAwsSignup,
   verifyAwsPasswordResetOtp,
+  verifyAwsSignup,
   verifyLoginOtp,
   type AwsAuthStatus,
+  type LoginLookupResponse,
+  type PendingSessionActivation,
   type User,
 } from '../lib/awsAuthClient';
 import { doc, serverTimestamp, setDoc, updateDoc } from '../lib/awsDbClient';
@@ -21,6 +30,8 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Copy,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -47,6 +58,7 @@ import {
   COMPANY_NAME,
   FIELD_LIMITS,
   SUPER_ADMIN_EMAIL,
+  type PrimaryAuthMethod,
   type TwoFactorMethod,
   type UserAccount,
 } from '../types';
@@ -87,6 +99,16 @@ interface AuthGateProps {
   }) => void;
 }
 
+type StaffAuthMode =
+  | 'signin'
+  | 'register'
+  | 'signup_verify'
+  | 'signup_recovery_codes'
+  | 'claim'
+  | 'otp'
+  | 'reset'
+  | 'totp_recovery';
+
 export const AuthGate: React.FC<AuthGateProps> = ({
   staffUser,
   userProfile,
@@ -107,14 +129,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [authStatus, setAuthStatus] = useState<AwsAuthStatus | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [checkingBackend, setCheckingBackend] = useState(false);
-  const [staffAuthMode, setStaffAuthMode] = useState<'signin' | 'register' | 'claim' | 'otp' | 'reset'>('signin');
-  const [loginIdentifier, setLoginIdentifier] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
-  const [registerName, setRegisterName] = useState('');
+  const [staffAuthMode, setStaffAuthMode] = useState<StaffAuthMode>('signin');
   const [authNotice, setAuthNotice] = useState<string | null>(() => consumeSignOutNotice());
 
-  // Mandatory Login 2FA OTP Challenge State
+  // Strict 2-Step Sign-In State (Step 1: Identifier -> Step 2: Single Method Form)
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginLookup, setLoginLookup] = useState<LoginLookupResponse | null>(null);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [loginTotpCode, setLoginTotpCode] = useState('');
+
+  // Mandatory Email Sign-In OTP Challenge State (also used by Super Admin claim)
   const [loginChallengeId, setLoginChallengeId] = useState<string | null>(null);
   const [loginMaskedEmail, setLoginMaskedEmail] = useState('');
   const [loginOtpCode, setLoginOtpCode] = useState('');
@@ -124,7 +149,50 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [verifyingLoginOtp, setVerifyingLoginOtp] = useState(false);
   const [resendingLoginOtp, setResendingLoginOtp] = useState(false);
 
-  // 4-Step Forgot Password Recovery State
+  // Strict Single-Method Sign-Up State (Choice Required: 'EMAIL' OR 'AUTHENTICATOR')
+  const [signupMethod, setSignupMethod] = useState<PrimaryAuthMethod | null>(null);
+  const [registerName, setRegisterName] = useState('');
+  const [registerUsername, setRegisterUsername] = useState('');
+  const [registerEmail, setRegisterEmail] = useState('');
+  const [registerDepartment, setRegisterDepartment] = useState('Operations');
+  const [registerPhone, setRegisterPhone] = useState('');
+  const [registerRole, setRegisterRole] = useState<'operator' | 'viewer'>('operator');
+  const [registerPassword, setRegisterPassword] = useState('');
+  const [registerConfirmPassword, setRegisterConfirmPassword] = useState('');
+  const [showRegisterPwd, setShowRegisterPwd] = useState(false);
+
+  // Pending Sign-Up Verification & Recovery Codes
+  const [pendingSignupId, setPendingSignupId] = useState<string | null>(null);
+  const [pendingSignupMethod, setPendingSignupMethod] = useState<PrimaryAuthMethod>('EMAIL');
+  const [pendingSignupMaskedEmail, setPendingSignupMaskedEmail] = useState('');
+  const [pendingSignupQrUrl, setPendingSignupQrUrl] = useState<string | null>(null);
+  const [pendingSignupSecret, setPendingSignupSecret] = useState<string | null>(null);
+  const [pendingSignupExpiresAt, setPendingSignupExpiresAt] = useState<number>(0);
+  const [pendingSignupResendAt, setPendingSignupResendAt] = useState<number>(0);
+  const [pendingSignupAttempts, setPendingSignupAttempts] = useState<number>(5);
+  const [signupVerifyCode, setSignupVerifyCode] = useState('');
+  const [signupBusy, setSignupBusy] = useState(false);
+  const [secretCopied, setSecretCopied] = useState(false);
+  const [signupRecoveryCodes, setSignupRecoveryCodes] = useState<string[] | null>(null);
+  const [pendingSessionActivation, setPendingSessionActivation] =
+    useState<PendingSessionActivation | null>(null);
+  const [signupCodesCopied, setSignupCodesCopied] = useState(false);
+  const [signupCodesSavedAck, setSignupCodesSavedAck] = useState(false);
+
+  // Lost Authenticator Recovery State (Recovery Code -> Re-bind TOTP Secret ONLY)
+  const [totpRecoveryStep, setTotpRecoveryStep] = useState<1 | 2 | 3>(1);
+  const [totpRecIdentifier, setTotpRecIdentifier] = useState('');
+  const [totpRecCodeInput, setTotpRecCodeInput] = useState('');
+  const [totpRebindId, setTotpRebindId] = useState<string | null>(null);
+  const [totpRecQrUrl, setTotpRecQrUrl] = useState<string | null>(null);
+  const [totpRecSecret, setTotpRecSecret] = useState<string | null>(null);
+  const [totpRecNewCode, setTotpRecNewCode] = useState('');
+  const [totpRecFreshCodes, setTotpRecFreshCodes] = useState<string[] | null>(null);
+  const [totpRecSavedAck, setTotpRecSavedAck] = useState(false);
+  const [totpRecCopied, setTotpRecCopied] = useState(false);
+  const [totpRecBusy, setTotpRecBusy] = useState(false);
+
+  // 4-Step Forgot Password Recovery State (EMAIL accounts only)
   const [resetStep, setResetStep] = useState<1 | 2 | 3 | 4>(1);
   const [resetIdentifier, setResetIdentifier] = useState('');
   const [resetRecoveryId, setResetRecoveryId] = useState<string | null>(null);
@@ -143,9 +211,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   // Shared 1-second tick for OTP expiry & resend cooldown timers
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
-    if (staffAuthMode !== 'otp' && !(staffAuthMode === 'reset' && resetStep === 2)) {
-      return;
-    }
+    const needsTimer =
+      staffAuthMode === 'otp' ||
+      staffAuthMode === 'signup_verify' ||
+      (staffAuthMode === 'reset' && resetStep === 2);
+    if (!needsTimer) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -153,6 +223,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const loginExpirySec = Math.max(0, Math.ceil((loginOtpExpiresAt - nowMs) / 1000));
   const loginResendSec = Math.max(0, Math.ceil((loginResendAt - nowMs) / 1000));
+  const signupExpirySec = Math.max(0, Math.ceil((pendingSignupExpiresAt - nowMs) / 1000));
+  const signupResendSec = Math.max(0, Math.ceil((pendingSignupResendAt - nowMs) / 1000));
   const resetExpirySec = Math.max(0, Math.ceil((resetOtpExpiresAt - nowMs) / 1000));
   const resetResendSec = Math.max(0, Math.ceil((resetResendAt - nowMs) / 1000));
 
@@ -167,18 +239,27 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     [resetNewPassword, resetIdentifier]
   );
   const registerPwdEval = useMemo(
+    () => evaluatePasswordPolicy(registerPassword, registerEmail.includes('@') ? registerEmail : undefined),
+    [registerPassword, registerEmail]
+  );
+  const claimPwdEval = useMemo(
     () => evaluatePasswordPolicy(loginPassword, loginIdentifier.includes('@') ? loginIdentifier : undefined),
     [loginPassword, loginIdentifier]
   );
 
-  // Onboarding Profile State
+  // Onboarding / Re-Verification Fallback Profile State (strictly locked to stored authMethod)
   const [displayName, setDisplayName] = useState('');
   const [department, setDepartment] = useState('Operations');
   const [phone, setPhone] = useState('');
   const [requestedRole, setRequestedRole] = useState<'operator' | 'viewer'>('operator');
 
-  // Step 2: Two-Step Verification State
-  const [method, setMethod] = useState<TwoFactorMethod>('totp');
+  const lockedTwoFactorMethod: TwoFactorMethod =
+    userProfile?.authMethod === 'AUTHENTICATOR' ||
+    staffUser?.authMethod === 'AUTHENTICATOR' ||
+    userProfile?.twoFactorMethod === 'totp'
+      ? 'totp'
+      : 'email_otp';
+
   const [totpQrUrl, setTotpQrUrl] = useState<string | null>(null);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
   const [totpSetupToken, setTotpSetupToken] = useState<string | null>(null);
@@ -247,14 +328,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   }, [staffUser, userProfile]);
 
-  const initTotpSetup = async (user: User) => {
+  const initTotpSetup = useCallback(async (user: User) => {
     if (!user.email) return;
     setBusy2FA(true);
     setError(null);
     try {
+      const bearer = await user.getIdToken();
       const res = await apiFetch('/api/2fa/totp/setup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`,
+        },
         body: JSON.stringify({ uid: user.uid, email: user.email }),
       });
       const data = await parseApiJson<{
@@ -271,7 +356,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     } finally {
       setBusy2FA(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (authLoading || profileLoading) return;
@@ -279,18 +364,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       staffUser &&
       staffUser.email &&
       (!userProfile || !userProfile.twoFactorVerified) &&
-      method === 'totp' &&
+      lockedTwoFactorMethod === 'totp' &&
       !totpSetupToken
     ) {
       void initTotpSetup(staffUser);
     }
-  }, [authLoading, profileLoading, staffUser, userProfile, method, totpSetupToken]);
+  }, [authLoading, profileLoading, staffUser, userProfile, lockedTwoFactorMethod, totpSetupToken, initTotpSetup]);
 
   const goBackToSignIn = (notice?: string) => {
     setStaffAuthMode('signin');
     setError(null);
     setResetNotice(null);
     setAuthNotice(notice || null);
+    setLoginLookup(null);
+    setLoginPassword('');
+    setLoginTotpCode('');
     setLoginChallengeId(null);
     setLoginOtpCode('');
     setLoginRemainingAttempts(5);
@@ -301,6 +389,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setResetNewPassword('');
     setResetConfirmPassword('');
     setResetRemainingAttempts(5);
+    setPendingSignupId(null);
+    setSignupVerifyCode('');
+    setSignupRecoveryCodes(null);
+    setPendingSessionActivation(null);
+    setSignupCodesSavedAck(false);
+    setTotpRecoveryStep(1);
+    setTotpRebindId(null);
+    setTotpRecQrUrl(null);
+    setTotpRecSecret(null);
+    setTotpRecCodeInput('');
+    setTotpRecNewCode('');
+    setTotpRecFreshCodes(null);
+    setTotpRecSavedAck(false);
   };
 
   const openForgotPassword = () => {
@@ -318,29 +419,60 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setError(null);
   };
 
-  const handleAwsPasswordSubmit = async (e: React.FormEvent) => {
+  const openTotpRecovery = () => {
+    setStaffAuthMode('totp_recovery');
+    setTotpRecoveryStep(1);
+    setTotpRecIdentifier(loginIdentifier.trim());
+    setTotpRecCodeInput('');
+    setTotpRebindId(null);
+    setTotpRecQrUrl(null);
+    setTotpRecSecret(null);
+    setTotpRecNewCode('');
+    setTotpRecFreshCodes(null);
+    setTotpRecSavedAck(false);
+    setAuthNotice(null);
+    setError(null);
+  };
+
+  // Sign-In Step 1: Lookup stored authMethod by identifier
+  const handleLookupIdentifier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = loginIdentifier.trim().toLowerCase();
+    if (!cleanId) {
+      setError('Enter your registered email address or username.');
+      return;
+    }
+    setSigningIn(true);
+    setError(null);
+    setAuthNotice(null);
+    try {
+      const lookup = await lookupLoginMethod(cleanId);
+      setLoginLookup(lookup);
+      setLoginPassword('');
+      setLoginTotpCode('');
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Invalid credentials.'));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  // Sign-In Step 2A (EMAIL) or First-Run Super Admin Claim
+  const handleEmailSignInOrClaimSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSigningIn(true);
     setError(null);
     setAuthNotice(null);
     try {
       const cleanId = loginIdentifier.trim().toLowerCase();
-      let challenge;
-      if (staffAuthMode === 'claim') {
-        challenge = await claimSuperAdminWithAwsPassword({
-          email: cleanId,
-          password: loginPassword,
-          displayName: registerName.trim() || 'Super User',
-        });
-      } else if (staffAuthMode === 'register') {
-        challenge = await registerWithAwsPassword({
-          email: cleanId,
-          password: loginPassword,
-          displayName: registerName.trim(),
-        });
-      } else {
-        challenge = await signInWithAwsPassword(cleanId, loginPassword);
-      }
+      const challenge =
+        staffAuthMode === 'claim'
+          ? await claimSuperAdminWithAwsPassword({
+              email: cleanId,
+              password: loginPassword,
+              displayName: registerName.trim() || 'Super User',
+            })
+          : await signInWithAwsPassword(cleanId, loginPassword);
 
       const now = Date.now();
       setLoginPassword('');
@@ -354,6 +486,27 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setStaffAuthMode('otp');
     } catch (err) {
       setError(extractErrorMessage(err, 'Authentication failed. Please check your credentials and try again.'));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  // Sign-In Step 2B (AUTHENTICATOR ONLY)
+  const handleAuthenticatorSignInSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = loginIdentifier.trim().toLowerCase();
+    if (!/^\d{6}$/.test(loginTotpCode)) {
+      setError('Enter the full 6-digit code from your authenticator app.');
+      return;
+    }
+    setSigningIn(true);
+    setError(null);
+    setAuthNotice(null);
+    try {
+      await signInWithAwsAuthenticator(cleanId, loginTotpCode);
+      setLoginTotpCode('');
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Invalid authenticator verification code.'));
     } finally {
       setSigningIn(false);
     }
@@ -412,6 +565,208 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
+  // Strict Sign-Up Step 1: Validate chosen single method and stage pending registration
+  const handleStartSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setAuthNotice(null);
+
+    if (!signupMethod) {
+      setError('Please select exactly one authentication method: Email Verification or Authenticator App.');
+      return;
+    }
+    if (signupMethod === 'EMAIL') {
+      if (!registerPwdEval.valid) {
+        setError(registerPwdEval.firstError || 'Password does not meet security requirements.');
+        return;
+      }
+      if (registerPassword !== registerConfirmPassword) {
+        setError('Password and confirmation password do not match.');
+        return;
+      }
+    }
+
+    setSignupBusy(true);
+    try {
+      const started = await startAwsSignup({
+        email: registerEmail.trim().toLowerCase(),
+        username: registerUsername.trim() || undefined,
+        displayName: registerName.trim() || undefined,
+        department: registerDepartment.trim() || 'Operations',
+        phone: registerPhone.trim() || undefined,
+        requestedRole: registerRole,
+        authMethod: signupMethod,
+        ...(signupMethod === 'EMAIL'
+          ? { password: registerPassword, confirmPassword: registerConfirmPassword }
+          : {}),
+      });
+
+      const now = Date.now();
+      setRegisterPassword('');
+      setRegisterConfirmPassword('');
+      setPendingSignupId(started.signupId);
+      setPendingSignupMethod(started.authMethod);
+      setPendingSignupAttempts(started.maxAttempts);
+      setSignupVerifyCode('');
+      setPendingSignupExpiresAt(now + started.expiresInSeconds * 1000);
+      setNowMs(now);
+
+      if (started.authMethod === 'AUTHENTICATOR') {
+        setPendingSignupQrUrl(started.qrDataUrl);
+        setPendingSignupSecret(started.secretBase32);
+        setPendingSignupMaskedEmail('');
+        setPendingSignupResendAt(now);
+      } else {
+        setPendingSignupQrUrl(null);
+        setPendingSignupSecret(null);
+        setPendingSignupMaskedEmail(started.maskedEmail);
+        setPendingSignupResendAt(now + started.resendCooldownSeconds * 1000);
+      }
+      setStaffAuthMode('signup_verify');
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Unable to start account registration.'));
+    } finally {
+      setSignupBusy(false);
+    }
+  };
+
+  const handleResendSignupOtp = async () => {
+    if (!pendingSignupId || pendingSignupMethod !== 'EMAIL' || signupResendSec > 0) return;
+    setSignupBusy(true);
+    setError(null);
+    try {
+      const res = await resendAwsSignupOtp(pendingSignupId);
+      const now = Date.now();
+      setPendingSignupMaskedEmail(res.maskedEmail);
+      setPendingSignupExpiresAt(now + res.expiresInSeconds * 1000);
+      setPendingSignupResendAt(now + res.resendCooldownSeconds * 1000);
+      setSignupVerifyCode('');
+      setNowMs(now);
+      setAuthNotice('A new verification code has been emailed. Previous codes are now invalid.');
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Unable to resend verification code.'));
+    } finally {
+      setSignupBusy(false);
+    }
+  };
+
+  const handleVerifySignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingSignupId) {
+      setError('Sign-up session expired. Please register again.');
+      return;
+    }
+    if (!/^\d{6}$/.test(signupVerifyCode)) {
+      setError('Enter the full 6-digit verification code.');
+      return;
+    }
+    setSignupBusy(true);
+    setError(null);
+    try {
+      const defer = pendingSignupMethod === 'AUTHENTICATOR';
+      const result = await verifyAwsSignup({
+        signupId: pendingSignupId,
+        code: signupVerifyCode,
+        credentialType: pendingSignupMethod,
+        deferSessionActivate: defer,
+      });
+
+      setSignupVerifyCode('');
+      if (pendingSignupMethod === 'AUTHENTICATOR' && result.recoveryCodes?.length) {
+        setSignupRecoveryCodes(result.recoveryCodes);
+        setPendingSessionActivation(result.pendingActivation);
+        setSignupCodesSavedAck(false);
+        setStaffAuthMode('signup_recovery_codes');
+      }
+    } catch (err) {
+      const typedErr = err as Error & { remainingAttempts?: number; sessionInvalidated?: boolean };
+      if (typeof typedErr.remainingAttempts === 'number') {
+        setPendingSignupAttempts(typedErr.remainingAttempts);
+      }
+      if (typedErr.sessionInvalidated) {
+        setPendingSignupId(null);
+        setSignupVerifyCode('');
+      }
+      setError(extractErrorMessage(err, 'Verification code is invalid or expired.'));
+    } finally {
+      setSignupBusy(false);
+    }
+  };
+
+  const downloadCodesTextFile = (codes: string[], filename: string) => {
+    const content = [
+      `${COMPANY_NAME} — UConnect Authenticator Recovery Codes`,
+      `Generated: ${new Date().toISOString()}`,
+      '',
+      'Each code can be used ONCE only to bind a new Authenticator device.',
+      'Store these codes safely offline:',
+      '',
+      ...codes.map((c, idx) => `${idx + 1}. ${c}`),
+    ].join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  // Lost Authenticator Recovery Step 1: Verify single-use recovery code -> return new QR
+  const handleTotpRecoveryStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpRecIdentifier.trim() || !totpRecCodeInput.trim()) {
+      setError('Enter your email/username and a valid recovery code.');
+      return;
+    }
+    setTotpRecBusy(true);
+    setError(null);
+    try {
+      const res = await startAuthenticatorRecovery({
+        identifier: totpRecIdentifier.trim().toLowerCase(),
+        recoveryCode: totpRecCodeInput.trim(),
+      });
+      setTotpRebindId(res.rebindId);
+      setTotpRecQrUrl(res.qrDataUrl);
+      setTotpRecSecret(res.secretBase32);
+      setTotpRecCodeInput('');
+      setTotpRecNewCode('');
+      setTotpRecoveryStep(2);
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Invalid credentials or recovery code.'));
+    } finally {
+      setTotpRecBusy(false);
+    }
+  };
+
+  // Lost Authenticator Recovery Step 2: Confirm new TOTP -> save secret & issue fresh recovery codes
+  const handleTotpRecoveryComplete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpRebindId || !/^\d{6}$/.test(totpRecNewCode)) {
+      setError('Enter the 6-digit code from your newly bound authenticator app.');
+      return;
+    }
+    setTotpRecBusy(true);
+    setError(null);
+    try {
+      const res = await completeAuthenticatorRecovery({
+        rebindId: totpRebindId,
+        totpCode: totpRecNewCode,
+      });
+      setTotpRecNewCode('');
+      setTotpRecFreshCodes(res.recoveryCodes);
+      setTotpRecSavedAck(false);
+      setTotpRecoveryStep(3);
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Unable to verify code from new authenticator app.'));
+    } finally {
+      setTotpRecBusy(false);
+    }
+  };
+
+  // Forgot Password Handlers (EMAIL accounts only)
   const handleResetStep1Submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanId = resetIdentifier.trim();
@@ -528,14 +883,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
+  // Fallback Two-Step Re-Verification (if Super User reset 2FA on an existing account)
   const handleSendEmailOtp = async () => {
     if (!staffUser?.email) return;
     setBusy2FA(true);
     setError(null);
     try {
+      const bearer = await staffUser.getIdToken();
       const res = await apiFetch('/api/2fa/email/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`,
+        },
         body: JSON.stringify({ uid: staffUser.uid, email: staffUser.email }),
       });
       const data = await parseApiJson<{
@@ -575,12 +935,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setError(null);
 
     try {
+      const bearer = await staffUser.getIdToken();
       let proofToken = '';
-      if (method === 'totp') {
+      if (lockedTwoFactorMethod === 'totp') {
         if (!totpSetupToken) throw new Error('Authenticator setup session expired. Regenerate QR code.');
         const res = await apiFetch('/api/2fa/totp/verify', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearer}`,
+          },
           body: JSON.stringify({
             uid: staffUser.uid,
             email: staffUser.email,
@@ -597,7 +961,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         if (!emailChallengeToken) throw new Error('Request an email verification code first.');
         const res = await apiFetch('/api/2fa/email/verify', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearer}`,
+          },
           body: JSON.stringify({
             uid: staffUser.uid,
             email: staffUser.email,
@@ -629,7 +996,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             role: assignedRole,
             accountStatus: 'active',
             twoFactorVerified: true,
-            twoFactorMethod: method,
+            twoFactorMethod: lockedTwoFactorMethod,
             twoFactorEnrolledAt: serverTimestamp(),
             twoFactorProofToken: proofToken,
             canAccessSalesOrder: isSuperUserEmail || assignedRole === 'operator',
@@ -655,17 +1022,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           action: 'USER_CREATED_2FA',
           targetType: 'user',
           targetId: staffUser.uid,
-          summary: `Account created and verified via ${method === 'totp' ? 'Authenticator TOTP' : 'Email OTP'} (${assignedRole})`,
+          summary: `Account created and verified via ${lockedTwoFactorMethod === 'totp' ? 'Authenticator TOTP' : 'Email OTP'} (${assignedRole})`,
         });
       } else {
-        // Re-verification after Super User reset
         try {
           await updateDoc(doc(db, 'users', staffUser.uid), {
             displayName: cleanName,
             department: cleanDept,
             phone: cleanPhone,
             twoFactorVerified: true,
-            twoFactorMethod: method,
+            twoFactorMethod: lockedTwoFactorMethod,
             twoFactorEnrolledAt: serverTimestamp(),
             twoFactorProofToken: proofToken,
             updatedAt: serverTimestamp(),
@@ -680,7 +1046,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           action: 'USER_CREATED_2FA',
           targetType: 'user',
           targetId: staffUser.uid,
-          summary: `Completed 2-step re-verification via ${method === 'totp' ? 'Authenticator TOTP' : 'Email OTP'}`,
+          summary: `Completed 2-step re-verification via ${lockedTwoFactorMethod === 'totp' ? 'Authenticator TOTP' : 'Email OTP'}`,
         });
       }
 
@@ -737,30 +1103,116 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     );
   }
 
-  // Unauthenticated Sign-In Gate — Botanical Frosted Glass Theme
+  // Pending Approval Guard (defensive)
+  if (staffUser && userProfile && userProfile.accountStatus === 'pending_approval') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-8 space-y-6">
+          <div className="flex items-start gap-4">
+            <div className="p-2.5 rounded-lg bg-amber-50 text-amber-700 shrink-0">
+              <ShieldAlert className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-semibold text-slate-900">Account Pending Activation</h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Your account (<span className="font-mono text-slate-900">{userProfile.email}</span>) is verified and awaiting Super User activation ({SUPER_ADMIN_EMAIL}).
+              </p>
+            </div>
+          </div>
+          <div className="pt-4 border-t border-slate-200 flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated Sign-In / Sign-Up Gate — Botanical Frosted Glass Theme
   if (!staffUser) {
+    const authHeaderTitle =
+      staffAuthMode === 'claim'
+        ? 'First-Run Super Admin Setup'
+        : staffAuthMode === 'register'
+          ? 'Create Staff Account'
+          : staffAuthMode === 'signup_verify'
+            ? pendingSignupMethod === 'AUTHENTICATOR'
+              ? 'Bind Authenticator App'
+              : 'Verify Your Email'
+            : staffAuthMode === 'signup_recovery_codes'
+              ? 'Save Recovery Codes'
+              : staffAuthMode === 'otp'
+                ? 'Verify Your Identity'
+                : staffAuthMode === 'totp_recovery'
+                  ? totpRecoveryStep === 1
+                    ? 'Lost Authenticator Recovery'
+                    : totpRecoveryStep === 2
+                      ? 'Bind New Authenticator'
+                      : 'New Recovery Codes'
+                  : staffAuthMode === 'reset'
+                    ? resetStep === 1
+                      ? 'Forgot Password'
+                      : resetStep === 2
+                        ? 'Enter Verification Code'
+                        : resetStep === 3
+                          ? 'Create New Password'
+                          : 'Password Updated'
+                    : 'Sign in to continue';
+
+    const authHeaderSubtitle =
+      staffAuthMode === 'claim'
+        ? `Claim initial password access for Super User (${SUPER_ADMIN_EMAIL}). Email OTP verification is mandatory.`
+        : staffAuthMode === 'register'
+          ? 'Choose exactly one primary authentication method and verify it before your account is created.'
+          : staffAuthMode === 'signup_verify'
+            ? pendingSignupMethod === 'AUTHENTICATOR'
+              ? 'Scan the QR code below in your authenticator app and enter the 6-digit code to create your account.'
+              : `Enter the single-use 6-digit code sent to ${pendingSignupMaskedEmail} to complete sign-up.`
+            : staffAuthMode === 'signup_recovery_codes'
+              ? 'Your account uses Authenticator App sign-in only. Save these one-time recovery codes offline—they are shown once.'
+              : staffAuthMode === 'otp'
+                ? `Enter the single-use 6-digit code sent to ${loginMaskedEmail}.`
+                : staffAuthMode === 'totp_recovery'
+                  ? totpRecoveryStep === 1
+                    ? 'Use one of your saved one-time recovery codes to bind a replacement authenticator device.'
+                    : totpRecoveryStep === 2
+                      ? 'Scan the new QR code in your authenticator app and enter the 6-digit code to re-bind.'
+                      : 'All prior sessions were signed out. Save your fresh recovery codes before signing in.'
+                  : staffAuthMode === 'reset'
+                    ? resetStep === 1
+                      ? 'Enter your registered email address or username to receive a password recovery code.'
+                      : resetStep === 2
+                        ? 'Enter the 6-digit code sent to the verified email associated with your account.'
+                        : resetStep === 3
+                          ? 'Choose a strong password that meets all Ultra Aluminium security rules.'
+                          : 'Your account is secured and all prior sessions have been signed out.'
+                    : loginLookup
+                      ? loginLookup.authMethod === 'AUTHENTICATOR'
+                        ? 'Enter the 6-digit verification code from your registered Authenticator App.'
+                        : 'Enter your account password to receive a single-use email verification code.'
+                      : 'Enter your registered email address or username to continue.';
+
     return (
       <div className="min-h-screen uconnect-canvas flex flex-col justify-center p-5 sm:p-8 overflow-hidden relative">
-        {/* Soft ambient emerald, lime & warm sunshine glow behind glass */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
           <div className="ambient-aura-emerald w-[560px] h-[560px] rounded-full absolute -top-24 right-[8%] blur-3xl opacity-85" />
           <div className="ambient-aura-lime w-[480px] h-[480px] rounded-full absolute bottom-[-120px] right-[26%] blur-3xl opacity-80" />
           <div className="ambient-aura-sunshine w-[420px] h-[420px] rounded-full absolute top-[35%] -left-24 blur-3xl opacity-75" />
 
-          {/* Subtle frosted glass tile cluster echoing Image 1 */}
           <div className="hidden lg:grid grid-cols-3 gap-2.5 absolute top-14 right-16 opacity-60 rotate-6">
             {Array.from({ length: 9 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="w-16 h-16 rounded-2xl glass-tile"
-              />
+              <div key={idx} className="w-16 h-16 rounded-2xl glass-tile" />
             ))}
           </div>
         </div>
 
         <div className="relative z-10 max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           <div className="lg:col-span-7 glass-card rounded-3xl p-8 lg:p-10 flex flex-col justify-between relative overflow-hidden">
-            {/* Soft green corner wash & tilted frosted accent tile inspired by Image 2 */}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute -top-10 -right-10 w-64 h-64 rounded-full ambient-aura-emerald blur-2xl opacity-70"
@@ -788,7 +1240,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   Order fulfillment and governance built for <span className="text-blue-600">growth</span>.
                 </h1>
                 <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
-                  Centralize commercial order pipelines, enforce mandatory two-step verification on every new account, and manage organizational permissions from a unified Super User console.
+                  Centralize commercial order pipelines, enforce single-method verified staff access, and manage organizational permissions from a unified Super User console.
                 </p>
               </div>
 
@@ -798,9 +1250,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <KeyRound className="w-4 h-4" />
                   </div>
                   <div className="space-y-1">
-                    <p className="text-sm font-semibold text-slate-900">AWS Staff Auth</p>
+                    <p className="text-sm font-semibold text-slate-900">Strict Primary Auth</p>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Verified corporate email & scrypt password authentication.
+                      Every account chooses Email OTP or Authenticator TOTP exclusively.
                     </p>
                   </div>
                 </div>
@@ -809,9 +1261,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <Smartphone className="w-4 h-4" />
                   </div>
                   <div className="space-y-1">
-                    <p className="text-sm font-semibold text-slate-900">2FA Security</p>
+                    <p className="text-sm font-semibold text-slate-900">Verified Sign-Up</p>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Mandatory Authenticator TOTP or 6-digit email verification code.
+                      Accounts activate only after confirmed verification or QR TOTP binding.
                     </p>
                   </div>
                 </div>
@@ -822,7 +1274,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <div className="space-y-1">
                     <p className="text-sm font-semibold text-slate-900">Super Control</p>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Role delegation, module permissions, and full audit oversight.
+                      Role delegation, module permissions, and immutable audit oversight.
                     </p>
                   </div>
                 </div>
@@ -898,39 +1350,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="space-y-1.5">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-blue-700">
                     <Lock className="w-4 h-4" />
-                    <span>Internal Staff · Mandatory Two-Step Verification</span>
+                    <span>Internal Staff · Single-Method Verification</span>
                   </div>
                   <h2 className="font-display text-2xl font-bold text-slate-900 tracking-tight">
-                    {staffAuthMode === 'claim'
-                      ? 'First-Run Super Admin Setup'
-                      : staffAuthMode === 'register'
-                        ? 'Create Staff Account'
-                        : staffAuthMode === 'otp'
-                          ? 'Verify Your Identity'
-                          : staffAuthMode === 'reset'
-                            ? resetStep === 1
-                              ? 'Forgot Password'
-                              : resetStep === 2
-                                ? 'Enter Verification Code'
-                                : resetStep === 3
-                                  ? 'Create New Password'
-                                  : 'Password Updated'
-                            : 'Sign in to continue'}
+                    {authHeaderTitle}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                    {staffAuthMode === 'claim'
-                      ? `Claim initial password access for Super User (${SUPER_ADMIN_EMAIL}). Email OTP verification is mandatory.`
-                      : staffAuthMode === 'otp'
-                        ? `Enter the single-use 6-digit code sent to ${loginMaskedEmail}.`
-                        : staffAuthMode === 'reset'
-                          ? resetStep === 1
-                            ? 'Enter your registered email address or username to receive a password recovery code.'
-                            : resetStep === 2
-                              ? 'Enter the 6-digit code sent to the verified email associated with your account.'
-                              : resetStep === 3
-                                ? 'Choose a strong password that meets all Ultra Aluminium security rules.'
-                                : 'Your account is secured and all prior sessions have been signed out.'
-                          : 'Sign in with your email address or username and password.'}
+                    {authHeaderSubtitle}
                   </p>
                 </div>
 
@@ -955,7 +1381,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
                 {authStatus && !authStatus.twoFactorEmailEnabled && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900">
-                    Outbound email delivery (<code className="font-mono">SMTP_HOST</code>/<code className="font-mono">USER</code>/<code className="font-mono">PASS</code>) is not configured yet. Configure SMTP on the server to receive mandatory two-step verification and password recovery codes.
+                    Outbound email delivery (<code className="font-mono">SMTP_HOST</code>/<code className="font-mono">USER</code>/<code className="font-mono">PASS</code>) is not configured. Email Verification accounts require SMTP; Authenticator App sign-up works offline via TOTP.
                   </div>
                 )}
 
@@ -1026,7 +1452,451 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </div>
                 )}
 
-                {/* STEP 2: MANDATORY LOGIN 2FA OTP SCREEN */}
+                {/* STRICT SIGN-UP STEP 1: Profile + Mandatory Single-Method Selector */}
+                {staffAuthMode === 'register' && (
+                  <form onSubmit={(e) => void handleStartSignup(e)} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="reg-fullname" className="block text-xs font-medium text-slate-700 mb-1">
+                          Full Name
+                        </label>
+                        <input
+                          id="reg-fullname"
+                          type="text"
+                          required
+                          minLength={FIELD_LIMITS.displayNameMin}
+                          maxLength={FIELD_LIMITS.displayNameMax}
+                          value={registerName}
+                          onChange={(e) => setRegisterName(e.target.value)}
+                          placeholder="Alex Mercer"
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="reg-username" className="block text-xs font-medium text-slate-700 mb-1">
+                          Username (Optional)
+                        </label>
+                        <input
+                          id="reg-username"
+                          type="text"
+                          maxLength={40}
+                          value={registerUsername}
+                          onChange={(e) => setRegisterUsername(e.target.value)}
+                          placeholder="alex.mercer"
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="reg-email" className="block text-xs font-medium text-slate-700 mb-1">
+                        Corporate Email
+                      </label>
+                      <input
+                        id="reg-email"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={registerEmail}
+                        onChange={(e) => setRegisterEmail(e.target.value)}
+                        placeholder="name@ultraaluminium.com"
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="reg-dept" className="block text-xs font-medium text-slate-700 mb-1">
+                          Department
+                        </label>
+                        <input
+                          id="reg-dept"
+                          type="text"
+                          required
+                          minLength={FIELD_LIMITS.departmentMin}
+                          maxLength={FIELD_LIMITS.departmentMax}
+                          value={registerDepartment}
+                          onChange={(e) => setRegisterDepartment(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="reg-role" className="block text-xs font-medium text-slate-700 mb-1">
+                          Initial Role
+                        </label>
+                        <select
+                          id="reg-role"
+                          value={registerRole}
+                          onChange={(e) => setRegisterRole(e.target.value as 'operator' | 'viewer')}
+                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          <option value="operator">Sales Executive</option>
+                          <option value="viewer">Other Staff User</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="reg-phone" className="block text-xs font-medium text-slate-700 mb-1">
+                        Contact Phone (Optional)
+                      </label>
+                      <input
+                        id="reg-phone"
+                        type="tel"
+                        maxLength={FIELD_LIMITS.phoneMax}
+                        value={registerPhone}
+                        onChange={(e) => setRegisterPhone(e.target.value)}
+                        placeholder="+94 77 123 4567"
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    {/* Mandatory Mutually Exclusive Primary Auth Method Picker */}
+                    <div className="space-y-1.5 pt-1">
+                      <span className="block text-xs font-semibold text-slate-800">
+                        Choose ONE Sign-In Method (Required)
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Primary authentication method">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={signupMethod === 'EMAIL'}
+                          onClick={() => {
+                            setSignupMethod('EMAIL');
+                            setError(null);
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-all ${
+                            signupMethod === 'EMAIL'
+                              ? 'border-blue-600 bg-blue-50/90 ring-2 ring-blue-500/30'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                            <Mail className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                            <span>Email Verification</span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-1 leading-snug">
+                            Password + 6-digit email verification code.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={signupMethod === 'AUTHENTICATOR'}
+                          onClick={() => {
+                            setSignupMethod('AUTHENTICATOR');
+                            setRegisterPassword('');
+                            setRegisterConfirmPassword('');
+                            setError(null);
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-all ${
+                            signupMethod === 'AUTHENTICATOR'
+                              ? 'border-indigo-600 bg-indigo-50/90 ring-2 ring-indigo-500/30'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                            <Smartphone className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                            <span>Authenticator App</span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-1 leading-snug">
+                            TOTP QR code only. No password set.
+                          </p>
+                        </button>
+                      </div>
+                    </div>
+
+                    {signupMethod === 'EMAIL' && (
+                      <div className="space-y-2.5 pt-1">
+                        <div>
+                          <label htmlFor="reg-password" className="block text-xs font-medium text-slate-700 mb-1">
+                            Password (min 12 chars)
+                          </label>
+                          <div className="relative">
+                            <input
+                              id="reg-password"
+                              type={showRegisterPwd ? 'text' : 'password'}
+                              required
+                              autoComplete="new-password"
+                              minLength={12}
+                              value={registerPassword}
+                              onChange={(e) => setRegisterPassword(e.target.value)}
+                              placeholder="••••••••••••"
+                              className="w-full px-3.5 py-2 pr-10 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowRegisterPwd((v) => !v)}
+                              aria-label={showRegisterPwd ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-900"
+                            >
+                              {showRegisterPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                          {registerPassword.length > 0 && (
+                            <div className="text-[11px] space-y-0.5 pt-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-500">Password strength</span>
+                                <span
+                                  className={`font-semibold ${
+                                    registerPwdEval.valid ? 'text-emerald-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  {registerPwdEval.strengthLabel}
+                                </span>
+                              </div>
+                              {registerPwdEval.firstError && (
+                                <p className="text-amber-800">{registerPwdEval.firstError}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <label htmlFor="reg-confirm-password" className="block text-xs font-medium text-slate-700 mb-1">
+                            Confirm Password
+                          </label>
+                          <input
+                            id="reg-confirm-password"
+                            type="password"
+                            required
+                            autoComplete="new-password"
+                            value={registerConfirmPassword}
+                            onChange={(e) => setRegisterConfirmPassword(e.target.value)}
+                            placeholder="Re-enter password"
+                            className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {signupMethod === 'AUTHENTICATOR' && (
+                      <div className="p-3 rounded-xl bg-indigo-50/80 border border-indigo-200 text-xs text-indigo-900 leading-relaxed">
+                        No password is set for Authenticator App accounts. Next, scan a QR code with Google Authenticator or Authy and enter a 6-digit code to create your account.
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={
+                        signupBusy ||
+                        !signupMethod ||
+                        (signupMethod === 'EMAIL' &&
+                          (!registerPwdEval.valid || registerPassword !== registerConfirmPassword))
+                      }
+                      className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      {signupMethod === 'AUTHENTICATOR' ? (
+                        <Smartphone className="w-4 h-4" />
+                      ) : (
+                        <Lock className="w-4 h-4" />
+                      )}
+                      <span>
+                        {signupBusy
+                          ? 'Preparing Verification...'
+                          : signupMethod === 'AUTHENTICATOR'
+                            ? 'Continue to Authenticator QR Setup'
+                            : signupMethod === 'EMAIL'
+                              ? 'Send Verification Code'
+                              : 'Select a Method Above to Continue'}
+                      </span>
+                    </button>
+                  </form>
+                )}
+
+                {/* STRICT SIGN-UP STEP 2: Verify Selected Method BEFORE User Record Creation */}
+                {staffAuthMode === 'signup_verify' && (
+                  <form onSubmit={(e) => void handleVerifySignup(e)} className="space-y-4">
+                    {pendingSignupMethod === 'AUTHENTICATOR' ? (
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div className="flex flex-col sm:flex-row items-center gap-3.5 bg-white p-3 rounded-lg border border-slate-200">
+                          {pendingSignupQrUrl && (
+                            <img
+                              src={pendingSignupQrUrl}
+                              alt="Sign-Up Authenticator QR Code"
+                              className="w-32 h-32 object-contain shrink-0"
+                            />
+                          )}
+                          <div className="space-y-1.5 min-w-0 w-full">
+                            <p className="text-xs font-semibold text-slate-900">
+                              1. Scan QR in Google Authenticator or Authy
+                            </p>
+                            <p className="text-[11px] text-slate-500">Or enter key manually:</p>
+                            <div className="flex items-center justify-between gap-1.5 px-2 py-1 bg-slate-100 rounded border border-slate-200">
+                              <code className="text-[11px] font-mono text-slate-800 break-all">
+                                {pendingSignupSecret}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!pendingSignupSecret) return;
+                                  void navigator.clipboard.writeText(pendingSignupSecret).catch(() => undefined);
+                                  setSecretCopied(true);
+                                  window.setTimeout(() => setSecretCopied(false), 1800);
+                                }}
+                                aria-label="Copy setup key"
+                                className="p-1 text-slate-500 hover:text-slate-900 shrink-0"
+                              >
+                                {secretCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="block text-xs font-medium text-slate-700">
+                            2. Enter 6-digit code from your app ({pendingSignupAttempts}/5 attempts left)
+                          </label>
+                          <OtpCodeInput
+                            value={signupVerifyCode}
+                            onChange={setSignupVerifyCode}
+                            disabled={signupBusy || !pendingSignupId}
+                            ariaLabelPrefix="Authenticator setup code digit"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between text-xs text-slate-600">
+                          <span>Code expires in</span>
+                          <span
+                            className={`font-mono font-semibold tabular-nums ${
+                              signupExpirySec <= 60 ? 'text-red-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {signupExpirySec > 0 ? formatCountdown(signupExpirySec) : 'Expired'}
+                          </span>
+                        </div>
+
+                        <OtpCodeInput
+                          value={signupVerifyCode}
+                          onChange={setSignupVerifyCode}
+                          disabled={signupBusy || !pendingSignupId}
+                          ariaLabelPrefix="Email signup verification digit"
+                        />
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>Attempts remaining: {pendingSignupAttempts}/5</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleResendSignupOtp()}
+                            disabled={signupBusy || signupResendSec > 0 || !pendingSignupId}
+                            className="font-semibold text-blue-700 hover:text-blue-900 disabled:text-slate-400 disabled:cursor-not-allowed"
+                          >
+                            {signupBusy
+                              ? 'Sending...'
+                              : signupResendSec > 0
+                                ? `Resend code (${signupResendSec}s)`
+                                : 'Resend Code'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={
+                        signupBusy ||
+                        signupVerifyCode.length !== 6 ||
+                        !pendingSignupId ||
+                        (pendingSignupMethod === 'EMAIL' && signupExpirySec === 0)
+                      }
+                      className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>{signupBusy ? 'Creating Account...' : 'Verify & Create Account'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStaffAuthMode('register');
+                        setPendingSignupId(null);
+                        setSignupVerifyCode('');
+                        setError(null);
+                      }}
+                      className="w-full py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center justify-center gap-1.5"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Registration</span>
+                    </button>
+                  </form>
+                )}
+
+                {/* STRICT SIGN-UP STEP 3 (AUTHENTICATOR ONLY): Show 8 Recovery Codes Once */}
+                {staffAuthMode === 'signup_recovery_codes' && signupRecoveryCodes && (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-amber-950">
+                          One-Time Recovery Codes (Shown Once)
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(signupRecoveryCodes.join('\n')).catch(() => undefined);
+                              setSignupCodesCopied(true);
+                              window.setTimeout(() => setSignupCodesCopied(false), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100"
+                          >
+                            {signupCodesCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{signupCodesCopied ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadCodesTextFile(signupRecoveryCodes, 'uconnect-recovery-codes.txt')}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Save .txt</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 bg-white p-3 rounded-lg border border-amber-200 font-mono text-xs text-slate-900">
+                        {signupRecoveryCodes.map((code) => (
+                          <div key={code} className="select-all">
+                            {code}
+                          </div>
+                        ))}
+                      </div>
+
+                      <p className="text-[11px] text-amber-900 leading-relaxed">
+                        Recovery codes can ONLY be used once each to bind a replacement authenticator device. They cannot log in directly.
+                      </p>
+
+                      <label className="flex items-center gap-2 text-xs font-medium text-amber-950 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={signupCodesSavedAck}
+                          onChange={(e) => setSignupCodesSavedAck(e.target.checked)}
+                          className="rounded border-amber-400"
+                        />
+                        <span>I have saved these 8 recovery codes securely.</span>
+                      </label>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!signupCodesSavedAck || !pendingSessionActivation}
+                      onClick={() => {
+                        if (!pendingSessionActivation) return;
+                        finalizePendingAwsSession(pendingSessionActivation);
+                        setPendingSessionActivation(null);
+                        setSignupRecoveryCodes(null);
+                      }}
+                      className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-50 text-sm font-semibold flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Continue to Workspace</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* LOGIN STEP 2B: MANDATORY EMAIL SIGN-IN OTP SCREEN */}
                 {staffAuthMode === 'otp' && (
                   <form onSubmit={(e) => void handleVerifyLoginOtp(e)} className="space-y-4">
                     <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
@@ -1084,10 +1954,173 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </form>
                 )}
 
-                {/* 4-STEP FORGOT PASSWORD WIZARD */}
+                {/* LOST AUTHENTICATOR RECOVERY (Recovery Code -> Re-bind New TOTP Secret ONLY) */}
+                {staffAuthMode === 'totp_recovery' && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-3 gap-1.5" aria-label="Authenticator recovery progress">
+                      {[1, 2, 3].map((stepNum) => (
+                        <div
+                          key={stepNum}
+                          className={`h-1.5 rounded-full transition-colors ${
+                            stepNum <= totpRecoveryStep ? 'bg-indigo-600' : 'bg-slate-200'
+                          }`}
+                        />
+                      ))}
+                    </div>
+
+                    {totpRecoveryStep === 1 && (
+                      <form onSubmit={(e) => void handleTotpRecoveryStart(e)} className="space-y-3">
+                        <div>
+                          <label htmlFor="totp-rec-id" className="block text-xs font-medium text-slate-700 mb-1">
+                            Registered Email Address or Username
+                          </label>
+                          <input
+                            id="totp-rec-id"
+                            type="text"
+                            required
+                            autoComplete="username"
+                            value={totpRecIdentifier}
+                            onChange={(e) => setTotpRecIdentifier(e.target.value)}
+                            placeholder="name@ultraaluminium.com or username"
+                            className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="totp-rec-code" className="block text-xs font-medium text-slate-700 mb-1">
+                            One-Time Recovery Code
+                          </label>
+                          <input
+                            id="totp-rec-code"
+                            type="text"
+                            required
+                            value={totpRecCodeInput}
+                            onChange={(e) => setTotpRecCodeInput(e.target.value.toUpperCase())}
+                            placeholder="XXXX-XXXX"
+                            className="w-full px-3.5 py-2.5 text-sm font-mono tracking-wider bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={totpRecBusy || !totpRecIdentifier.trim() || !totpRecCodeInput.trim()}
+                          className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2"
+                        >
+                          <KeyRound className="w-4 h-4" />
+                          <span>{totpRecBusy ? 'Verifying Recovery Code...' : 'Verify Recovery Code & Setup New QR'}</span>
+                        </button>
+                      </form>
+                    )}
+
+                    {totpRecoveryStep === 2 && (
+                      <form onSubmit={(e) => void handleTotpRecoveryComplete(e)} className="space-y-4">
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                          <div className="flex flex-col sm:flex-row items-center gap-3.5 bg-white p-3 rounded-lg border border-slate-200">
+                            {totpRecQrUrl && (
+                              <img
+                                src={totpRecQrUrl}
+                                alt="Replacement Authenticator QR Code"
+                                className="w-32 h-32 object-contain shrink-0"
+                              />
+                            )}
+                            <div className="space-y-1.5 min-w-0 w-full">
+                              <p className="text-xs font-semibold text-slate-900">
+                                Scan in your new Authenticator app
+                              </p>
+                              <code className="block text-[11px] font-mono bg-slate-100 px-2 py-1 rounded break-all text-slate-800">
+                                {totpRecSecret}
+                              </code>
+                            </div>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="block text-xs font-medium text-slate-700">
+                              Enter 6-digit code from your new Authenticator app
+                            </label>
+                            <OtpCodeInput
+                              value={totpRecNewCode}
+                              onChange={setTotpRecNewCode}
+                              disabled={totpRecBusy}
+                              ariaLabelPrefix="Replacement authenticator digit"
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={totpRecBusy || totpRecNewCode.length !== 6}
+                          className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2"
+                        >
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>{totpRecBusy ? 'Re-binding Device...' : 'Confirm Replacement Authenticator'}</span>
+                        </button>
+                      </form>
+                    )}
+
+                    {totpRecoveryStep === 3 && totpRecFreshCodes && (
+                      <div className="space-y-4">
+                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-amber-950">
+                              Fresh Recovery Codes (Shown Once)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(totpRecFreshCodes.join('\n')).catch(() => undefined);
+                                setTotpRecCopied(true);
+                                window.setTimeout(() => setTotpRecCopied(false), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white border border-amber-300 rounded-lg text-amber-900"
+                            >
+                              {totpRecCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                              <span>{totpRecCopied ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5 bg-white p-3 rounded-lg border border-amber-200 font-mono text-xs text-slate-900">
+                            {totpRecFreshCodes.map((c) => (
+                              <div key={c} className="select-all">
+                                {c}
+                              </div>
+                            ))}
+                          </div>
+                          <label className="flex items-center gap-2 text-xs font-medium text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={totpRecSavedAck}
+                              onChange={(e) => setTotpRecSavedAck(e.target.checked)}
+                              className="rounded border-amber-400"
+                            />
+                            <span>I have saved my new recovery codes securely.</span>
+                          </label>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!totpRecSavedAck}
+                          onClick={() =>
+                            goBackToSignIn('Replacement authenticator bound. Sign in now using your 6-digit authenticator code.')
+                          }
+                          className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-50 text-sm font-semibold flex items-center justify-center gap-2"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                          <span>Return to Sign In</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {totpRecoveryStep < 3 && (
+                      <button
+                        type="button"
+                        onClick={() => goBackToSignIn()}
+                        className="w-full py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Back to Login</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* 4-STEP FORGOT PASSWORD WIZARD (EMAIL ACCOUNTS ONLY) */}
                 {staffAuthMode === 'reset' && (
                   <div className="space-y-4">
-                    {/* Compact Step Progress */}
                     <div className="grid grid-cols-4 gap-1.5" aria-label="Password recovery progress">
                       {[1, 2, 3, 4].map((stepNum) => (
                         <div
@@ -1204,7 +2237,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           </div>
                         </div>
 
-                        {/* Password Strength Indicator */}
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="text-slate-600">Password strength</span>
@@ -1300,7 +2332,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           <div className="space-y-1 text-xs text-emerald-900 leading-relaxed">
                             <p className="font-semibold">Password reset completed</p>
                             <p>
-                              All existing sessions have been signed out. Sign in with your new password and complete mandatory two-step verification.
+                              All existing sessions have been signed out. Sign in with your new password and complete email verification.
                             </p>
                           </div>
                         </div>
@@ -1328,68 +2360,159 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </div>
                 )}
 
-                {/* STEP 1: SIGN IN / REGISTER / CLAIM */}
-                {(staffAuthMode === 'signin' || staffAuthMode === 'register' || staffAuthMode === 'claim') && (
-                  <form onSubmit={(e) => void handleAwsPasswordSubmit(e)} className="space-y-3">
-                    {(staffAuthMode === 'register' || staffAuthMode === 'claim') && (
-                      <div>
-                        <label htmlFor="auth-fullname" className="block text-xs font-medium text-slate-700 mb-1">
-                          Full Name
-                        </label>
-                        <input
-                          id="auth-fullname"
-                          type="text"
-                          value={registerName}
-                          onChange={(e) => setRegisterName(e.target.value)}
-                          placeholder={staffAuthMode === 'claim' ? 'Super User' : 'Enter your full name'}
-                          className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
-                    )}
+                {/* FIRST-RUN SUPER ADMIN CLAIM */}
+                {staffAuthMode === 'claim' && (
+                  <form onSubmit={(e) => void handleEmailSignInOrClaimSubmit(e)} className="space-y-3">
+                    <div>
+                      <label htmlFor="claim-fullname" className="block text-xs font-medium text-slate-700 mb-1">
+                        Full Name
+                      </label>
+                      <input
+                        id="claim-fullname"
+                        type="text"
+                        value={registerName}
+                        onChange={(e) => setRegisterName(e.target.value)}
+                        placeholder="Super User"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
 
                     <div>
+                      <label htmlFor="claim-email" className="block text-xs font-medium text-slate-700 mb-1">
+                        Corporate Email
+                      </label>
+                      <input
+                        id="claim-email"
+                        type="email"
+                        required
+                        readOnly
+                        value={loginIdentifier}
+                        className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl text-slate-700"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="claim-password" className="block text-xs font-medium text-slate-700 mb-1">
+                        New Super Admin Password (min 12 chars)
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="claim-password"
+                          type={showLoginPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="new-password"
+                          minLength={12}
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="••••••••••••"
+                          className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((v) => !v)}
+                          aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-900"
+                        >
+                          {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {loginPassword.length > 0 && (
+                        <div className="text-[11px] space-y-1 pt-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">Password strength</span>
+                            <span
+                              className={`font-semibold ${
+                                claimPwdEval.valid ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {claimPwdEval.strengthLabel}
+                            </span>
+                          </div>
+                          {claimPwdEval.firstError && (
+                            <p className="text-amber-800">{claimPwdEval.firstError}</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={signingIn || !claimPwdEval.valid}
+                      className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>{signingIn ? 'Authenticating...' : 'Set Password & Send OTP'}</span>
+                    </button>
+                  </form>
+                )}
+
+                {/* STRICT SIGN-IN FLOW: STEP 1 IDENTIFIER -> STEP 2 MATCHING SINGLE METHOD FORM */}
+                {staffAuthMode === 'signin' && !loginLookup && (
+                  <form onSubmit={(e) => void handleLookupIdentifier(e)} className="space-y-3">
+                    <div>
                       <label htmlFor="auth-identifier" className="block text-xs font-medium text-slate-700 mb-1">
-                        {staffAuthMode === 'signin' ? 'Email Address or Username' : 'Corporate Email'}
+                        Email Address or Username
                       </label>
                       <input
                         id="auth-identifier"
-                        type={staffAuthMode === 'signin' ? 'text' : 'email'}
+                        type="text"
                         required
                         autoComplete="username"
                         value={loginIdentifier}
                         onChange={(e) => setLoginIdentifier(e.target.value)}
-                        readOnly={staffAuthMode === 'claim'}
-                        placeholder={staffAuthMode === 'signin' ? 'name@ultraaluminium.com or username' : 'name@ultraaluminium.com'}
-                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 read-only:bg-slate-50"
+                        placeholder="name@ultraaluminium.com or username"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={signingIn || !loginIdentifier.trim()}
+                      className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>{signingIn ? 'Checking Account...' : 'Continue'}</span>
+                    </button>
+                  </form>
+                )}
+
+                {staffAuthMode === 'signin' && loginLookup && loginLookup.authMethod === 'EMAIL' && (
+                  <form onSubmit={(e) => void handleEmailSignInOrClaimSubmit(e)} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                      <span className="font-mono text-slate-800 truncate">{loginLookup.displayIdentifier}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginLookup(null);
+                          setLoginPassword('');
+                          setError(null);
+                        }}
+                        className="font-semibold text-blue-700 hover:text-blue-900 shrink-0"
+                      >
+                        Change
+                      </button>
                     </div>
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700">
-                          {staffAuthMode === 'claim'
-                            ? 'New Super Admin Password (min 12 chars)'
-                            : staffAuthMode === 'register'
-                              ? 'Password (min 12 chars)'
-                              : 'Password'}
+                          Password
                         </label>
-                        {staffAuthMode === 'signin' && (
-                          <button
-                            type="button"
-                            onClick={openForgotPassword}
-                            className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline-offset-2 hover:underline"
-                          >
-                            Forgot Password?
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={openForgotPassword}
+                          className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline-offset-2 hover:underline"
+                        >
+                          Forgot Password?
+                        </button>
                       </div>
                       <div className="relative">
                         <input
                           id="auth-password"
                           type={showLoginPassword ? 'text' : 'password'}
                           required
-                          autoComplete={staffAuthMode === 'signin' ? 'current-password' : 'new-password'}
-                          minLength={staffAuthMode === 'signin' ? 1 : 12}
+                          autoFocus
+                          autoComplete="current-password"
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
                           placeholder="••••••••"
@@ -1406,48 +2529,66 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       </div>
                     </div>
 
-                    {(staffAuthMode === 'register' || staffAuthMode === 'claim') && loginPassword.length > 0 && (
-                      <div className="text-[11px] space-y-1 pt-0.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Password strength</span>
-                          <span
-                            className={`font-semibold ${
-                              registerPwdEval.valid ? 'text-emerald-700' : 'text-amber-700'
-                            }`}
-                          >
-                            {registerPwdEval.strengthLabel}
-                          </span>
-                        </div>
-                        {registerPwdEval.firstError && (
-                          <p className="text-amber-800">{registerPwdEval.firstError}</p>
-                        )}
+                    <button
+                      type="submit"
+                      disabled={signingIn || !loginPassword}
+                      className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Mail className="w-4 h-4" />
+                      <span>{signingIn ? 'Verifying...' : 'Continue to Email Verification'}</span>
+                    </button>
+                  </form>
+                )}
+
+                {staffAuthMode === 'signin' && loginLookup && loginLookup.authMethod === 'AUTHENTICATOR' && (
+                  <form onSubmit={(e) => void handleAuthenticatorSignInSubmit(e)} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                      <span className="font-mono text-slate-800 truncate">{loginLookup.displayIdentifier}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginLookup(null);
+                          setLoginTotpCode('');
+                          setError(null);
+                        }}
+                        className="font-semibold text-blue-700 hover:text-blue-900 shrink-0"
+                      >
+                        Change
+                      </button>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-700">6-Digit Authenticator Code</span>
+                        <button
+                          type="button"
+                          onClick={openTotpRecovery}
+                          className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 underline-offset-2 hover:underline"
+                        >
+                          Lost authenticator device?
+                        </button>
                       </div>
-                    )}
+                      <OtpCodeInput
+                        value={loginTotpCode}
+                        onChange={setLoginTotpCode}
+                        disabled={signingIn}
+                        ariaLabelPrefix="Authenticator login code digit"
+                      />
+                    </div>
 
                     <button
                       type="submit"
-                      disabled={
-                        signingIn ||
-                        ((staffAuthMode === 'register' || staffAuthMode === 'claim') && !registerPwdEval.valid)
-                      }
+                      disabled={signingIn || loginTotpCode.length !== 6}
                       className="btn-sunshine w-full py-3 px-5 rounded-xl disabled:opacity-60 text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
                     >
-                      <Lock className="w-4 h-4" />
-                      <span>
-                        {signingIn
-                          ? 'Authenticating...'
-                          : staffAuthMode === 'claim'
-                            ? 'Set Password & Send OTP'
-                            : staffAuthMode === 'register'
-                              ? 'Create Account & Send OTP'
-                              : 'Continue to Verification'}
-                      </span>
+                      <Smartphone className="w-4 h-4" />
+                      <span>{signingIn ? 'Verifying Code...' : 'Sign In with Authenticator'}</span>
                     </button>
                   </form>
                 )}
 
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Every role—including Super User—requires single-use email OTP verification (5-minute validity) on sign-in. All security events are logged immutably.
+                  Every role—including Super User—enforces its permanent single primary authentication method. All authentication and method changes are logged immutably.
                 </p>
               </div>
             )}
@@ -1457,7 +2598,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     );
   }
 
-  // Step 2: Two-Step Verification & Account Creation Wizard
+  // Fallback Re-Verification Wizard (only shown if a Super User reset 2FA on an existing account)
+  // Strictly locked to the user's stored authMethod (no Email <-> TOTP toggle).
   return (
     <div className="min-h-screen uconnect-canvas py-10 px-6 flex items-center justify-center relative overflow-hidden">
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -1469,10 +2611,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-medium text-emerald-700">
               <CheckCircle2 className="w-4 h-4" />
-              <span>Step 1 Complete · Identity Verified ({staffUser.email})</span>
+              <span>Identity Confirmed ({staffUser.email})</span>
             </div>
             <h1 className="text-xl font-semibold text-slate-900">
-              {userProfile ? 'Complete Two-Step Re-Verification' : 'Step 2 · Account Creation & Two-Step Verification'}
+              {userProfile ? 'Complete Re-Verification' : 'Complete Account Verification'}
             </h1>
           </div>
 
@@ -1486,25 +2628,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleCompleteTwoStepVerification(e)} className="p-8 space-y-8">
-          {isSuperUserEmail && (
-            <div className="p-4 rounded-lg bg-blue-50 border border-blue-200 flex items-start gap-3">
-              <ShieldCheck className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-slate-900">Super User Account Detected</p>
-                <p className="text-xs text-slate-700">
-                  Your verified email (<span className="font-mono">{SUPER_ADMIN_EMAIL}</span>) will be provisioned with full Super User governance privileges over all users and orders.
-                </p>
-              </div>
-            </div>
-          )}
-
           {error && (
             <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
               {error}
             </div>
           )}
 
-          {/* Account Profile Details */}
           <div className="space-y-4">
             <h2 className="text-sm font-semibold text-slate-900">Account Details</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1576,53 +2705,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </div>
           </div>
 
-          {/* Two-Step Verification Method */}
           <div className="space-y-4 pt-6 border-t border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Two-Step Verification</h2>
-                <p className="text-xs text-slate-600">
-                  Verify possession of your secondary factor before activating your account.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod('totp');
-                    setOtpCode('');
-                    setError(null);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    method === 'totp'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>Authenticator App</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod('email_otp');
-                    setOtpCode('');
-                    setError(null);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    method === 'email_otp'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>6-Digit Email Code</span>
-                </button>
-              </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Verification Method: {lockedTwoFactorMethod === 'totp' ? 'Authenticator App (Locked)' : 'Email OTP (Locked)'}
+              </h2>
+              <p className="text-xs text-slate-600">
+                Re-verify possession of your registered authentication method to continue.
+              </p>
             </div>
 
-            {method === 'totp' ? (
+            {lockedTwoFactorMethod === 'totp' ? (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 p-5 bg-slate-50 border border-slate-200 rounded-xl items-center">
                 <div className="md:col-span-5 flex flex-col items-center justify-center bg-white border border-slate-200 rounded-lg p-4">
                   {totpQrUrl ? (
@@ -1643,9 +2736,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <div className="space-y-1">
                     <p className="text-sm font-medium text-slate-900">
                       1. Scan QR code in Google Authenticator, Authy, or 1Password
-                    </p>
-                    <p className="text-xs text-slate-600">
-                      Or enter this setup key manually into your authenticator app:
                     </p>
                     <div className="mt-2 flex items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg">
                       <code className="text-xs font-mono text-slate-800 break-all">
@@ -1687,9 +2777,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <div className="space-y-1">
                     <p className="text-sm font-medium text-slate-900">
                       Send a 6-digit verification code to <span className="font-mono">{staffUser.email}</span>
-                    </p>
-                    <p className="text-xs text-slate-600">
-                      Valid for 10 minutes. Verified server-side via HMAC challenge token.
                     </p>
                   </div>
                   <button
@@ -1748,14 +2835,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-4">
             <span className="text-xs text-slate-500">
-              Account status activates immediately upon two-step verification.
+              Account access resumes immediately upon verification.
             </span>
             <button
               type="submit"
               disabled={submittingProfile || otpCode.length !== 6}
               className="px-6 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {submittingProfile ? 'Verifying & Creating Account...' : 'Verify & Activate Account'}
+              {submittingProfile ? 'Verifying...' : 'Verify & Activate Account'}
             </button>
           </div>
         </form>

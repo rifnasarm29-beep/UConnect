@@ -298,6 +298,7 @@ export const AuthHistoryPanel: React.FC = () => {
                 <th className="py-2.5 px-3 whitespace-nowrap">User ID</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">User Name</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Email</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Auth Method</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Activity Type</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Date (SL)</th>
@@ -329,6 +330,21 @@ export const AuthHistoryPanel: React.FC = () => {
                   </td>
                   <td className="py-2 px-3 font-mono text-[11px] text-slate-700 whitespace-nowrap">
                     {row.email || '—'}
+                  </td>
+                  <td className="py-2 px-3 whitespace-nowrap">
+                    {row.authMethod ? (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
+                          row.authMethod === 'AUTHENTICATOR'
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            : 'bg-blue-50 text-blue-700 border border-blue-200'
+                        }`}
+                      >
+                        {row.authMethod}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
                   </td>
                   <td className="py-2 px-3 whitespace-nowrap">
                     <span className="font-medium text-slate-800">{row.activityLabel}</span>
@@ -419,6 +435,7 @@ export const AuthHistoryPanel: React.FC = () => {
                     <tr>
                       <th className="py-2 px-3 whitespace-nowrap">Date (SL)</th>
                       <th className="py-2 px-3 whitespace-nowrap">Time (SL)</th>
+                      <th className="py-2 px-3 whitespace-nowrap">Method</th>
                       <th className="py-2 px-3 whitespace-nowrap">Activity</th>
                       <th className="py-2 px-3 whitespace-nowrap">Status</th>
                       <th className="py-2 px-3 whitespace-nowrap">IP / Device</th>
@@ -430,6 +447,21 @@ export const AuthHistoryPanel: React.FC = () => {
                       <tr key={entry.id}>
                         <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">{entry.dateSriLanka}</td>
                         <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">{entry.timeSriLanka}</td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {entry.authMethod ? (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                entry.authMethod === 'AUTHENTICATOR'
+                                  ? 'bg-indigo-50 text-indigo-700'
+                                  : 'bg-blue-50 text-blue-700'
+                              }`}
+                            >
+                              {entry.authMethod}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
                         <td className="py-2 px-3 font-medium whitespace-nowrap">{entry.activityLabel}</td>
                         <td className="py-2 px-3 whitespace-nowrap">
                           <span

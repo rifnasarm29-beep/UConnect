@@ -4,6 +4,9 @@ export const PASSWORD_MAX_LENGTH = 128;
 export const AUTH_ACTIVITY_TYPES = [
   'LOGIN_SUCCESS',
   'LOGIN_FAILED',
+  'LOGIN_METHOD_MISMATCH',
+  'SIGNUP_SUCCESS',
+  'SIGNUP_FAILED',
   'OTP_GENERATED',
   'OTP_VERIFIED',
   'OTP_INCORRECT',
@@ -14,6 +17,8 @@ export const AUTH_ACTIVITY_TYPES = [
   'PASSWORD_RESET_FAILED',
   'ACCOUNT_LOCKED',
   'SESSIONS_INVALIDATED',
+  'AUTH_METHOD_CHANGED',
+  'TOTP_RECOVERY_REBOUND',
 ] as const;
 
 export type AuthActivityType = (typeof AUTH_ACTIVITY_TYPES)[number];
@@ -22,6 +27,9 @@ export type AuthActivityStatus = 'Success' | 'Failed';
 export const AUTH_ACTIVITY_LABELS: Record<AuthActivityType, string> = {
   LOGIN_SUCCESS: 'Successful Login',
   LOGIN_FAILED: 'Failed Login Attempt',
+  LOGIN_METHOD_MISMATCH: 'Login Method Mismatch',
+  SIGNUP_SUCCESS: 'Sign-Up Completed',
+  SIGNUP_FAILED: 'Sign-Up Validation Failed',
   OTP_GENERATED: 'OTP Generated',
   OTP_VERIFIED: 'OTP Verified',
   OTP_INCORRECT: 'Incorrect OTP Attempt',
@@ -32,6 +40,8 @@ export const AUTH_ACTIVITY_LABELS: Record<AuthActivityType, string> = {
   PASSWORD_RESET_FAILED: 'Password Reset Failed',
   ACCOUNT_LOCKED: 'Account Temporarily Locked',
   SESSIONS_INVALIDATED: 'Sessions Invalidated',
+  AUTH_METHOD_CHANGED: 'Auth Method Changed',
+  TOTP_RECOVERY_REBOUND: 'Authenticator Re-bound',
 };
 
 // Lowercase denylist of common / easily guessed / breached passwords and brand-weak patterns

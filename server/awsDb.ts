@@ -125,6 +125,8 @@ const REQUIRED_TABLES = [
   'portal_store',
   'user_security_status',
   'auth_otp_sessions',
+  'auth_pending_signups',
+  'auth_method_change_requests',
   'password_recovery_requests',
   'auth_audit_logs',
   'outstanding_schema_versions',
@@ -185,11 +187,68 @@ export interface PasswordRecoveryRequestRecord {
   updatedAt: string;
 }
 
+export type PrimaryAuthMethod = 'EMAIL' | 'AUTHENTICATOR';
+
+export interface UserAuthCredentialRecord {
+  id: string;
+  data: Record<string, unknown>;
+  passwordHash: string;
+  authMethod: PrimaryAuthMethod;
+  totpSecretEnc: string | null;
+  recoveryCodesHashes: string[];
+  username: string;
+}
+
+export interface AuthPendingSignupRecord {
+  id: string;
+  email: string;
+  username: string;
+  displayName: string;
+  department: string;
+  phone: string;
+  requestedRole: string;
+  authMethod: PrimaryAuthMethod;
+  passwordHash: string;
+  otpHash: string;
+  totpSecretEnc: string | null;
+  expiresAt: string;
+  attempts: number;
+  maxAttempts: number;
+  resendAvailableAt: string;
+  consumedAt: string | null;
+  invalidatedAt: string | null;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthMethodChangeRequestRecord {
+  id: string;
+  userId: string;
+  fromMethod: PrimaryAuthMethod;
+  toMethod: PrimaryAuthMethod;
+  newPasswordHash: string;
+  newTotpSecretEnc: string | null;
+  otpHash: string;
+  expiresAt: string;
+  attempts: number;
+  maxAttempts: number;
+  resendAvailableAt: string;
+  completedAt: string | null;
+  invalidatedAt: string | null;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AuthAuditLogRecord {
   id: string;
   userId: string;
   userName: string;
   email: string;
+  authMethod?: string;
   activityType: string;
   activityStatus: 'Success' | 'Failed';
   occurredAt: string;
@@ -601,6 +660,8 @@ export class AwsDatabaseService {
       securityStatus: Record<string, UserSecurityStatusRecord>;
       otpSessions: Record<string, AuthOtpSessionRecord>;
       recoveryRequests: Record<string, PasswordRecoveryRequestRecord>;
+      pendingSignups: Record<string, AuthPendingSignupRecord>;
+      methodChanges: Record<string, AuthMethodChangeRequestRecord>;
       authAuditLogs: AuthAuditLogRecord[];
     };
     outstanding?: Record<string, unknown>;
@@ -611,6 +672,8 @@ export class AwsDatabaseService {
       securityStatus: {},
       otpSessions: {},
       recoveryRequests: {},
+      pendingSignups: {},
+      methodChanges: {},
       authAuditLogs: [],
     },
     outstanding: undefined,
@@ -888,6 +951,8 @@ export class AwsDatabaseService {
             securityStatus?: Record<string, UserSecurityStatusRecord>;
             otpSessions?: Record<string, AuthOtpSessionRecord>;
             recoveryRequests?: Record<string, PasswordRecoveryRequestRecord>;
+            pendingSignups?: Record<string, AuthPendingSignupRecord>;
+            methodChanges?: Record<string, AuthMethodChangeRequestRecord>;
             authAuditLogs?: AuthAuditLogRecord[];
           };
           outstanding?: Record<string, unknown>;
@@ -899,6 +964,8 @@ export class AwsDatabaseService {
             securityStatus: parsed.authSecurity?.securityStatus || {},
             otpSessions: parsed.authSecurity?.otpSessions || {},
             recoveryRequests: parsed.authSecurity?.recoveryRequests || {},
+            pendingSignups: parsed.authSecurity?.pendingSignups || {},
+            methodChanges: parsed.authSecurity?.methodChanges || {},
             authAuditLogs: Array.isArray(parsed.authSecurity?.authAuditLogs)
               ? parsed.authSecurity.authAuditLogs
               : [],
@@ -919,6 +986,8 @@ export class AwsDatabaseService {
           securityStatus: {},
           otpSessions: {},
           recoveryRequests: {},
+          pendingSignups: {},
+          methodChanges: {},
           authAuditLogs: [],
         },
         outstanding: undefined,
@@ -992,31 +1061,38 @@ export class AwsDatabaseService {
   ): Promise<void> {
     const payload = JSON.stringify(data);
     switch (target.table) {
-      case 'users':
+      case 'users': {
+        const requestedAuthMethod: PrimaryAuthMethod =
+          data.authMethod === 'AUTHENTICATOR' ? 'AUTHENTICATOR' : 'EMAIL';
+        const usernameVal = String(data.username || '').trim();
         await client.query(
-          `INSERT INTO users (id, email, display_name, role, account_status, two_factor_verified, password_hash, data, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW())
+          `INSERT INTO users (id, email, username, display_name, role, account_status, two_factor_verified, auth_method, password_hash, data, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, NOW())
            ON CONFLICT (id) DO UPDATE SET
              email = EXCLUDED.email,
+             username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE users.username END,
              display_name = EXCLUDED.display_name,
              role = EXCLUDED.role,
              account_status = EXCLUDED.account_status,
              two_factor_verified = EXCLUDED.two_factor_verified,
              password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE users.password_hash END,
-             data = EXCLUDED.data,
+             data = jsonb_set(EXCLUDED.data, '{authMethod}', to_jsonb(users.auth_method), true),
              updated_at = NOW()`,
           [
             target.docId,
             String(data.email || '').toLowerCase(),
+            usernameVal,
             String(data.displayName || ''),
             String(data.role || 'viewer'),
             String(data.accountStatus || 'active'),
             Boolean(data.twoFactorVerified),
+            requestedAuthMethod,
             String(data.passwordHash || ''),
             payload,
           ]
         );
         return;
+      }
       case 'item_master':
         await client.query(
           `INSERT INTO item_master (id, item_code, item_series, is_active, data, updated_at)
@@ -1264,9 +1340,105 @@ export class AwsDatabaseService {
     return existing ? { id: target.docId, data: { ...existing } } : null;
   }
 
-  async getUserPasswordRecordByEmail(
-    email: string
-  ): Promise<{ id: string; data: Record<string, unknown>; passwordHash: string } | null> {
+  private mapLocalUserCredential(id: string, rawData: Record<string, unknown>): UserAuthCredentialRecord {
+    const authMethod: PrimaryAuthMethod =
+      rawData.authMethod === 'AUTHENTICATOR' ? 'AUTHENTICATOR' : 'EMAIL';
+    const hashes = Array.isArray(rawData.recoveryCodesHashes)
+      ? rawData.recoveryCodesHashes.map((h) => String(h || '')).filter(Boolean)
+      : [];
+    return {
+      id,
+      data: { ...rawData, authMethod },
+      passwordHash: String(rawData.passwordHash || ''),
+      authMethod,
+      totpSecretEnc: typeof rawData.totpSecretEnc === 'string' && rawData.totpSecretEnc ? rawData.totpSecretEnc : null,
+      recoveryCodesHashes: hashes,
+      username: String(rawData.username || ''),
+    };
+  }
+
+  private mapPgUserCredential(row: {
+    id: string;
+    data: Record<string, unknown>;
+    password_hash: string;
+    auth_method?: string;
+    totp_secret_enc?: string | null;
+    recovery_codes_hashes?: unknown;
+    username?: string;
+  }): UserAuthCredentialRecord {
+    const authMethod: PrimaryAuthMethod =
+      row.auth_method === 'AUTHENTICATOR' || row.data?.authMethod === 'AUTHENTICATOR'
+        ? 'AUTHENTICATOR'
+        : 'EMAIL';
+    const hashesRaw = Array.isArray(row.recovery_codes_hashes)
+      ? row.recovery_codes_hashes
+      : Array.isArray(row.data?.recoveryCodesHashes)
+        ? row.data.recoveryCodesHashes
+        : [];
+    return {
+      id: row.id,
+      data: { ...row.data, authMethod },
+      passwordHash: row.password_hash || String(row.data?.passwordHash || ''),
+      authMethod,
+      totpSecretEnc:
+        row.totp_secret_enc ||
+        (typeof row.data?.totpSecretEnc === 'string' && row.data.totpSecretEnc ? row.data.totpSecretEnc : null),
+      recoveryCodesHashes: hashesRaw.map((h) => String(h || '')).filter(Boolean),
+      username: row.username || String(row.data?.username || ''),
+    };
+  }
+
+  async getUserCredentialById(uid: string): Promise<UserAuthCredentialRecord | null> {
+    await this.init();
+    const cleanUid = uid.trim();
+    if (!cleanUid) return null;
+    if (this.pool) {
+      const res = await this.pool.query<{
+        id: string;
+        data: Record<string, unknown>;
+        password_hash: string;
+        auth_method: string;
+        totp_secret_enc: string | null;
+        recovery_codes_hashes: unknown;
+        username: string;
+      }>(
+        `SELECT id, data, password_hash, auth_method, totp_secret_enc, recovery_codes_hashes, username
+         FROM users
+         WHERE id = $1
+         LIMIT 1`,
+        [cleanUid]
+      );
+      return res.rows[0] ? this.mapPgUserCredential(res.rows[0]) : null;
+    }
+    const existing = this.localData.tables.users?.[cleanUid];
+    return existing ? this.mapLocalUserCredential(cleanUid, existing) : null;
+  }
+
+  async isUsernameTaken(username: string, excludeUid?: string): Promise<boolean> {
+    await this.init();
+    const clean = username.trim().toLowerCase();
+    if (!clean) return false;
+    if (this.pool) {
+      const res = await this.pool.query<{ id: string }>(
+        `SELECT id FROM users
+         WHERE (LOWER(COALESCE(username, '')) = $1 OR LOWER(COALESCE(data->>'username', '')) = $1)
+           AND ($2 = '' OR id <> $2)
+         LIMIT 1`,
+        [clean, excludeUid || '']
+      );
+      return (res.rowCount || 0) > 0;
+    }
+    const usersTable = this.localData.tables.users || {};
+    for (const [id, data] of Object.entries(usersTable)) {
+      if (excludeUid && id === excludeUid) continue;
+      if (String(data.username || '').trim().toLowerCase() === clean) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async getUserPasswordRecordByEmail(email: string): Promise<UserAuthCredentialRecord | null> {
     await this.init();
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) return null;
@@ -1275,28 +1447,32 @@ export class AwsDatabaseService {
         id: string;
         data: Record<string, unknown>;
         password_hash: string;
+        auth_method: string;
+        totp_secret_enc: string | null;
+        recovery_codes_hashes: unknown;
+        username: string;
       }>(
-        `SELECT id, data, password_hash
+        `SELECT id, data, password_hash, auth_method, totp_secret_enc, recovery_codes_hashes, username
          FROM users
          WHERE LOWER(email) = $1
-         ORDER BY (COALESCE(password_hash, '') LIKE 'scrypt$%') DESC, updated_at DESC
+         ORDER BY
+           (auth_method = 'AUTHENTICATOR' AND totp_secret_enc IS NOT NULL) DESC,
+           (COALESCE(password_hash, '') LIKE 'scrypt$%') DESC,
+           updated_at DESC
          LIMIT 1`,
         [cleanEmail]
       );
-      if (!res.rows[0]) return null;
-      return {
-        id: res.rows[0].id,
-        data: res.rows[0].data,
-        passwordHash: res.rows[0].password_hash || String(res.rows[0].data?.passwordHash || ''),
-      };
+      return res.rows[0] ? this.mapPgUserCredential(res.rows[0]) : null;
     }
     const usersTable = this.localData.tables.users || {};
-    let fallbackMatch: { id: string; data: Record<string, unknown>; passwordHash: string } | null = null;
+    let fallbackMatch: UserAuthCredentialRecord | null = null;
     for (const [id, data] of Object.entries(usersTable)) {
       if (String(data.email || '').trim().toLowerCase() === cleanEmail) {
-        const pwdHash = String(data.passwordHash || '');
-        const candidate = { id, data: { ...data }, passwordHash: pwdHash };
-        if (pwdHash.startsWith('scrypt$')) {
+        const candidate = this.mapLocalUserCredential(id, data);
+        if (
+          (candidate.authMethod === 'AUTHENTICATOR' && Boolean(candidate.totpSecretEnc)) ||
+          candidate.passwordHash.startsWith('scrypt$')
+        ) {
           return candidate;
         }
         if (!fallbackMatch) {
@@ -1326,14 +1502,15 @@ export class AwsDatabaseService {
           phone: '',
           role: 'viewer',
           accountStatus: 'active',
+          authMethod: 'EMAIL',
           twoFactorVerified: false,
-          twoFactorMethod: 'totp',
+          twoFactorMethod: 'email_otp',
           createdAt: nowIso,
           updatedAt: nowIso,
         };
         await this.pool.query(
-          `INSERT INTO users (id, email, display_name, role, account_status, two_factor_verified, password_hash, data, created_at, updated_at)
-           VALUES ($1, $2, $3, 'viewer', 'active', FALSE, $4, $5::jsonb, NOW(), NOW())
+          `INSERT INTO users (id, email, username, display_name, role, account_status, two_factor_verified, auth_method, password_hash, data, created_at, updated_at)
+           VALUES ($1, $2, '', $3, 'viewer', 'active', FALSE, 'EMAIL', $4, $5::jsonb, NOW(), NOW())
            ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = NOW()`,
           [uid, email.toLowerCase(), String(initialProfile.displayName), passwordHash, JSON.stringify(initialProfile)]
         );
@@ -1350,8 +1527,9 @@ export class AwsDatabaseService {
       phone: '',
       role: 'viewer',
       accountStatus: 'active',
+      authMethod: 'EMAIL',
       twoFactorVerified: false,
-      twoFactorMethod: 'totp',
+      twoFactorMethod: 'email_otp',
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -1359,9 +1537,7 @@ export class AwsDatabaseService {
     this.saveLocalStore();
   }
 
-  async findUserByEmailOrUsername(
-    identifier: string
-  ): Promise<{ id: string; data: Record<string, unknown>; passwordHash: string } | null> {
+  async findUserByEmailOrUsername(identifier: string): Promise<UserAuthCredentialRecord | null> {
     await this.init();
     const clean = identifier.trim().toLowerCase();
     if (!clean) return null;
@@ -1375,36 +1551,43 @@ export class AwsDatabaseService {
         id: string;
         data: Record<string, unknown>;
         password_hash: string;
+        auth_method: string;
+        totp_secret_enc: string | null;
+        recovery_codes_hashes: unknown;
+        username: string;
       }>(
-        `SELECT id, data, password_hash
+        `SELECT id, data, password_hash, auth_method, totp_secret_enc, recovery_codes_hashes, username
          FROM users
-         WHERE LOWER(COALESCE(data->>'username', '')) = $1
+         WHERE LOWER(COALESCE(username, '')) = $1
+            OR LOWER(COALESCE(data->>'username', '')) = $1
             OR LOWER(COALESCE(data->>'employeeId', '')) = $1
             OR LOWER(display_name) = $1
             OR LOWER(SPLIT_PART(email, '@', 1)) = $1
-         ORDER BY (COALESCE(password_hash, '') LIKE 'scrypt$%') DESC, updated_at DESC
+         ORDER BY
+           (auth_method = 'AUTHENTICATOR' AND totp_secret_enc IS NOT NULL) DESC,
+           (COALESCE(password_hash, '') LIKE 'scrypt$%') DESC,
+           updated_at DESC
          LIMIT 1`,
         [clean]
       );
-      if (!res.rows[0]) return null;
-      return {
-        id: res.rows[0].id,
-        data: res.rows[0].data,
-        passwordHash: res.rows[0].password_hash || String(res.rows[0].data?.passwordHash || ''),
-      };
+      return res.rows[0] ? this.mapPgUserCredential(res.rows[0]) : null;
     }
 
     const usersTable = this.localData.tables.users || {};
-    let fallback: { id: string; data: Record<string, unknown>; passwordHash: string } | null = null;
+    let fallback: UserAuthCredentialRecord | null = null;
     for (const [id, data] of Object.entries(usersTable)) {
       const emailLocal = String(data.email || '').trim().toLowerCase().split('@')[0] || '';
       const username = String(data.username || '').trim().toLowerCase();
       const employeeId = String(data.employeeId || '').trim().toLowerCase();
       const displayName = String(data.displayName || '').trim().toLowerCase();
       if (username === clean || employeeId === clean || displayName === clean || emailLocal === clean) {
-        const pwdHash = String(data.passwordHash || '');
-        const candidate = { id, data: { ...data }, passwordHash: pwdHash };
-        if (pwdHash.startsWith('scrypt$')) return candidate;
+        const candidate = this.mapLocalUserCredential(id, data);
+        if (
+          (candidate.authMethod === 'AUTHENTICATOR' && Boolean(candidate.totpSecretEnc)) ||
+          candidate.passwordHash.startsWith('scrypt$')
+        ) {
+          return candidate;
+        }
         if (!fallback) fallback = candidate;
       }
     }
@@ -1884,10 +2067,718 @@ export class AwsDatabaseService {
     this.saveLocalStore();
   }
 
+  async createPendingSignup(input: {
+    id: string;
+    email: string;
+    username: string;
+    displayName: string;
+    department: string;
+    phone: string;
+    requestedRole: string;
+    authMethod: PrimaryAuthMethod;
+    passwordHash: string;
+    otpHash: string;
+    totpSecretEnc: string | null;
+    expiresAt: string;
+    maxAttempts: number;
+    resendAvailableAt: string;
+    ipAddress: string;
+    userAgent: string;
+  }): Promise<AuthPendingSignupRecord> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    const cleanEmail = input.email.trim().toLowerCase();
+
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE auth_pending_signups
+         SET invalidated_at = NOW(), updated_at = NOW()
+         WHERE LOWER(email) = $1 AND consumed_at IS NULL AND invalidated_at IS NULL`,
+        [cleanEmail]
+      );
+      await this.pool.query(
+        `INSERT INTO auth_pending_signups
+          (id, email, username, display_name, department, phone, requested_role, auth_method, password_hash, otp_hash, totp_secret_enc, expires_at, attempts, max_attempts, resend_available_at, ip_address, user_agent, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15, $16, NOW(), NOW())`,
+        [
+          input.id,
+          cleanEmail,
+          input.username.trim(),
+          input.displayName.trim(),
+          input.department.trim() || 'Operations',
+          input.phone.trim(),
+          input.requestedRole,
+          input.authMethod,
+          input.passwordHash,
+          input.otpHash,
+          input.totpSecretEnc,
+          input.expiresAt,
+          input.maxAttempts,
+          input.resendAvailableAt,
+          input.ipAddress.slice(0, 120),
+          input.userAgent.slice(0, 240),
+        ]
+      );
+    } else {
+      for (const existing of Object.values(this.localData.authSecurity.pendingSignups)) {
+        if (existing.email.toLowerCase() === cleanEmail && !existing.consumedAt && !existing.invalidatedAt) {
+          existing.invalidatedAt = nowIso;
+          existing.updatedAt = nowIso;
+        }
+      }
+      this.localData.authSecurity.pendingSignups[input.id] = {
+        id: input.id,
+        email: cleanEmail,
+        username: input.username.trim(),
+        displayName: input.displayName.trim(),
+        department: input.department.trim() || 'Operations',
+        phone: input.phone.trim(),
+        requestedRole: input.requestedRole,
+        authMethod: input.authMethod,
+        passwordHash: input.passwordHash,
+        otpHash: input.otpHash,
+        totpSecretEnc: input.totpSecretEnc,
+        expiresAt: input.expiresAt,
+        attempts: 0,
+        maxAttempts: input.maxAttempts,
+        resendAvailableAt: input.resendAvailableAt,
+        consumedAt: null,
+        invalidatedAt: null,
+        ipAddress: input.ipAddress.slice(0, 120),
+        userAgent: input.userAgent.slice(0, 240),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.saveLocalStore();
+    }
+
+    return (await this.getPendingSignup(input.id))!;
+  }
+
+  async getPendingSignup(id: string): Promise<AuthPendingSignupRecord | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.pool) {
+      const res = await this.pool.query<{
+        id: string;
+        email: string;
+        username: string;
+        display_name: string;
+        department: string;
+        phone: string;
+        requested_role: string;
+        auth_method: PrimaryAuthMethod;
+        password_hash: string;
+        otp_hash: string;
+        totp_secret_enc: string | null;
+        expires_at: Date | string;
+        attempts: number;
+        max_attempts: number;
+        resend_available_at: Date | string;
+        consumed_at: Date | string | null;
+        invalidated_at: Date | string | null;
+        ip_address: string;
+        user_agent: string;
+        created_at: Date | string;
+        updated_at: Date | string;
+      }>('SELECT * FROM auth_pending_signups WHERE id = $1', [id]);
+      const r = res.rows[0];
+      if (!r) return null;
+      const toIso = (v: Date | string | null) =>
+        v ? (v instanceof Date ? v.toISOString() : new Date(v).toISOString()) : null;
+      return {
+        id: r.id,
+        email: r.email,
+        username: r.username || '',
+        displayName: r.display_name || '',
+        department: r.department || 'Operations',
+        phone: r.phone || '',
+        requestedRole: r.requested_role || 'viewer',
+        authMethod: r.auth_method === 'AUTHENTICATOR' ? 'AUTHENTICATOR' : 'EMAIL',
+        passwordHash: r.password_hash || '',
+        otpHash: r.otp_hash || '',
+        totpSecretEnc: r.totp_secret_enc || null,
+        expiresAt: toIso(r.expires_at) || '',
+        attempts: Number(r.attempts || 0),
+        maxAttempts: Number(r.max_attempts || 5),
+        resendAvailableAt: toIso(r.resend_available_at) || '',
+        consumedAt: toIso(r.consumed_at),
+        invalidatedAt: toIso(r.invalidated_at),
+        ipAddress: r.ip_address || '',
+        userAgent: r.user_agent || '',
+        createdAt: toIso(r.created_at) || '',
+        updatedAt: toIso(r.updated_at) || '',
+      };
+    }
+    const local = this.localData.authSecurity.pendingSignups[id];
+    return local ? { ...local } : null;
+  }
+
+  async refreshPendingSignupEmailOtp(
+    id: string,
+    otpHash: string,
+    expiresAt: string,
+    resendAvailableAt: string
+  ): Promise<boolean> {
+    await this.init();
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE auth_pending_signups
+         SET otp_hash = $2, expires_at = $3, resend_available_at = $4, attempts = 0, updated_at = NOW()
+         WHERE id = $1 AND consumed_at IS NULL AND invalidated_at IS NULL AND auth_method = 'EMAIL'`,
+        [id, otpHash, expiresAt, resendAvailableAt]
+      );
+      return (res.rowCount || 0) > 0;
+    }
+    const local = this.localData.authSecurity.pendingSignups[id];
+    if (!local || local.consumedAt || local.invalidatedAt || local.authMethod !== 'EMAIL') return false;
+    local.otpHash = otpHash;
+    local.expiresAt = expiresAt;
+    local.resendAvailableAt = resendAvailableAt;
+    local.attempts = 0;
+    local.updatedAt = new Date().toISOString();
+    this.saveLocalStore();
+    return true;
+  }
+
+  async incrementPendingSignupAttempts(id: string): Promise<{ attempts: number; invalidated: boolean }> {
+    await this.init();
+    if (this.pool) {
+      const res = await this.pool.query<{ attempts: number; invalidated_at: Date | null }>(
+        `UPDATE auth_pending_signups
+         SET attempts = attempts + 1,
+             invalidated_at = CASE WHEN attempts + 1 >= max_attempts THEN COALESCE(invalidated_at, NOW()) ELSE invalidated_at END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING attempts, invalidated_at`,
+        [id]
+      );
+      const row = res.rows[0];
+      if (!row) return { attempts: 0, invalidated: true };
+      return { attempts: Number(row.attempts), invalidated: Boolean(row.invalidated_at) };
+    }
+    const local = this.localData.authSecurity.pendingSignups[id];
+    if (!local) return { attempts: 0, invalidated: true };
+    local.attempts += 1;
+    let invalidated = Boolean(local.invalidatedAt);
+    if (local.attempts >= local.maxAttempts && !local.invalidatedAt) {
+      local.invalidatedAt = new Date().toISOString();
+      invalidated = true;
+    }
+    local.updatedAt = new Date().toISOString();
+    this.saveLocalStore();
+    return { attempts: local.attempts, invalidated };
+  }
+
+  async consumePendingSignupAndCreateUser(input: {
+    signupId: string;
+    uid: string;
+    userProfile: Record<string, unknown>;
+    passwordHash: string;
+    totpSecretEnc: string | null;
+    recoveryCodesHashes: string[];
+  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    await this.init();
+    const cleanEmail = String(input.userProfile.email || '').trim().toLowerCase();
+    const cleanUsername = String(input.userProfile.username || '').trim();
+    const authMethod: PrimaryAuthMethod =
+      input.userProfile.authMethod === 'AUTHENTICATOR' ? 'AUTHENTICATOR' : 'EMAIL';
+    const profileToStore: Record<string, unknown> = {
+      ...input.userProfile,
+      uid: input.uid,
+      id: input.uid,
+      email: cleanEmail,
+      username: cleanUsername,
+      authMethod,
+      twoFactorVerified: true,
+      twoFactorMethod: authMethod === 'AUTHENTICATOR' ? 'totp' : 'email_otp',
+    };
+    delete profileToStore.passwordHash;
+    delete profileToStore.totpSecretEnc;
+    delete profileToStore.recoveryCodesHashes;
+
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const pendingRes = await client.query<{
+          id: string;
+          consumed_at: Date | null;
+          invalidated_at: Date | null;
+          expires_at: Date | string;
+        }>(
+          `SELECT id, consumed_at, invalidated_at, expires_at
+           FROM auth_pending_signups
+           WHERE id = $1
+           FOR UPDATE`,
+          [input.signupId]
+        );
+        const row = pendingRes.rows[0];
+        if (!row || row.consumed_at || row.invalidated_at || Date.now() > new Date(row.expires_at).getTime()) {
+          await client.query('ROLLBACK');
+          return { ok: false, reason: 'Signup verification session expired or already used.' };
+        }
+
+        const dupEmail = await client.query(
+          `SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`,
+          [cleanEmail]
+        );
+        if ((dupEmail.rowCount || 0) > 0) {
+          await client.query('ROLLBACK');
+          return { ok: false, reason: 'An account with this email address already exists.' };
+        }
+        if (cleanUsername) {
+          const dupUser = await client.query(
+            `SELECT id FROM users WHERE LOWER(COALESCE(username, '')) = $1 OR LOWER(COALESCE(data->>'username', '')) = $1 LIMIT 1`,
+            [cleanUsername.toLowerCase()]
+          );
+          if ((dupUser.rowCount || 0) > 0) {
+            await client.query('ROLLBACK');
+            return { ok: false, reason: 'This username is already taken.' };
+          }
+        }
+
+        await client.query(
+          `UPDATE auth_pending_signups SET consumed_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [input.signupId]
+        );
+
+        await client.query(
+          `INSERT INTO users
+            (id, email, username, display_name, role, account_status, two_factor_verified, auth_method, password_hash, totp_secret_enc, recovery_codes_hashes, data, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, $9, $10::jsonb, $11::jsonb, NOW(), NOW())`,
+          [
+            input.uid,
+            cleanEmail,
+            cleanUsername,
+            String(profileToStore.displayName || cleanEmail.split('@')[0]),
+            String(profileToStore.role || 'viewer'),
+            String(profileToStore.accountStatus || 'active'),
+            authMethod,
+            authMethod === 'EMAIL' ? input.passwordHash : '',
+            authMethod === 'AUTHENTICATOR' ? input.totpSecretEnc : null,
+            JSON.stringify(authMethod === 'AUTHENTICATOR' ? input.recoveryCodesHashes : []),
+            JSON.stringify(profileToStore),
+          ]
+        );
+
+        await client.query(
+          `INSERT INTO user_security_status
+            (user_id, failed_login_attempts, locked_until, token_version, last_login_at, updated_at)
+           VALUES ($1, 0, NULL, 1, NOW(), NOW())
+           ON CONFLICT (user_id) DO UPDATE SET last_login_at = NOW(), updated_at = NOW()`,
+          [input.uid]
+        );
+
+        await client.query('COMMIT');
+        return { ok: true };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    const pending = this.localData.authSecurity.pendingSignups[input.signupId];
+    if (!pending || pending.consumedAt || pending.invalidatedAt || Date.now() > Date.parse(pending.expiresAt)) {
+      return { ok: false, reason: 'Signup verification session expired or already used.' };
+    }
+    const usersTable = this.localData.tables.users || (this.localData.tables.users = {});
+    for (const u of Object.values(usersTable)) {
+      if (String(u.email || '').trim().toLowerCase() === cleanEmail) {
+        return { ok: false, reason: 'An account with this email address already exists.' };
+      }
+      if (cleanUsername && String(u.username || '').trim().toLowerCase() === cleanUsername.toLowerCase()) {
+        return { ok: false, reason: 'This username is already taken.' };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    pending.consumedAt = nowIso;
+    pending.updatedAt = nowIso;
+    usersTable[input.uid] = {
+      ...profileToStore,
+      passwordHash: authMethod === 'EMAIL' ? input.passwordHash : '',
+      totpSecretEnc: authMethod === 'AUTHENTICATOR' ? input.totpSecretEnc : null,
+      recoveryCodesHashes: authMethod === 'AUTHENTICATOR' ? [...input.recoveryCodesHashes] : [],
+    };
+    this.localData.authSecurity.securityStatus[input.uid] = {
+      userId: input.uid,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      tokenVersion: 1,
+      sessionsInvalidatedAt: null,
+      lastLoginAt: nowIso,
+      lastPasswordChangedAt: null,
+      updatedAt: nowIso,
+    };
+    this.saveLocalStore();
+    return { ok: true };
+  }
+
+  async consumeSingleRecoveryCode(
+    userId: string,
+    codeHash: string
+  ): Promise<{ ok: true; remainingCount: number } | { ok: false }> {
+    await this.init();
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const res = await client.query<{ recovery_codes_hashes: unknown }>(
+          `SELECT recovery_codes_hashes FROM users WHERE id = $1 FOR UPDATE`,
+          [userId]
+        );
+        const list = Array.isArray(res.rows[0]?.recovery_codes_hashes)
+          ? (res.rows[0].recovery_codes_hashes as string[]).map((h) => String(h || ''))
+          : [];
+        const idx = list.findIndex((h) => {
+          const a = Buffer.from(h, 'utf8');
+          const b = Buffer.from(codeHash, 'utf8');
+          return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+        });
+        if (idx === -1) {
+          await client.query('ROLLBACK');
+          return { ok: false };
+        }
+        const remaining = [...list.slice(0, idx), ...list.slice(idx + 1)];
+        await client.query(
+          `UPDATE users SET recovery_codes_hashes = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+          [userId, JSON.stringify(remaining)]
+        );
+        await client.query('COMMIT');
+        return { ok: true, remainingCount: remaining.length };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    const rec = this.localData.tables.users?.[userId];
+    if (!rec) return { ok: false };
+    const list = Array.isArray(rec.recoveryCodesHashes)
+      ? (rec.recoveryCodesHashes as unknown[]).map((h) => String(h || ''))
+      : [];
+    const idx = list.findIndex((h) => {
+      const a = Buffer.from(h, 'utf8');
+      const b = Buffer.from(codeHash, 'utf8');
+      return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+    });
+    if (idx === -1) return { ok: false };
+    const remaining = [...list.slice(0, idx), ...list.slice(idx + 1)];
+    rec.recoveryCodesHashes = remaining;
+    this.saveLocalStore();
+    return { ok: true, remainingCount: remaining.length };
+  }
+
+  async rebindUserTotpAndRecoveryCodes(
+    userId: string,
+    totpSecretEnc: string,
+    recoveryCodesHashes: string[]
+  ): Promise<UserSecurityStatusRecord> {
+    await this.init();
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE users
+         SET totp_secret_enc = $2,
+             recovery_codes_hashes = $3::jsonb,
+             two_factor_verified = TRUE,
+             updated_at = NOW()
+         WHERE id = $1 AND auth_method = 'AUTHENTICATOR'`,
+        [userId, totpSecretEnc, JSON.stringify(recoveryCodesHashes)]
+      );
+    } else {
+      const rec = this.localData.tables.users?.[userId];
+      if (rec && rec.authMethod === 'AUTHENTICATOR') {
+        rec.totpSecretEnc = totpSecretEnc;
+        rec.recoveryCodesHashes = [...recoveryCodesHashes];
+        rec.twoFactorVerified = true;
+        rec.twoFactorMethod = 'totp';
+        rec.updatedAt = new Date().toISOString();
+        this.saveLocalStore();
+      }
+    }
+    return this.incrementUserTokenVersion(userId);
+  }
+
+  async createMethodChangeRequest(input: {
+    id: string;
+    userId: string;
+    fromMethod: PrimaryAuthMethod;
+    toMethod: PrimaryAuthMethod;
+    newPasswordHash: string;
+    newTotpSecretEnc: string | null;
+    otpHash: string;
+    expiresAt: string;
+    resendAvailableAt: string;
+    ipAddress: string;
+    userAgent: string;
+  }): Promise<AuthMethodChangeRequestRecord> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    if (this.pool) {
+      await this.pool.query(
+        `UPDATE auth_method_change_requests
+         SET invalidated_at = NOW(), updated_at = NOW()
+         WHERE user_id = $1 AND completed_at IS NULL AND invalidated_at IS NULL`,
+        [input.userId]
+      );
+      await this.pool.query(
+        `INSERT INTO auth_method_change_requests
+          (id, user_id, from_method, to_method, new_password_hash, new_totp_secret_enc, otp_hash, expires_at, attempts, max_attempts, resend_available_at, ip_address, user_agent, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 5, $9, $10, $11, NOW(), NOW())`,
+        [
+          input.id,
+          input.userId,
+          input.fromMethod,
+          input.toMethod,
+          input.newPasswordHash,
+          input.newTotpSecretEnc,
+          input.otpHash,
+          input.expiresAt,
+          input.resendAvailableAt,
+          input.ipAddress.slice(0, 120),
+          input.userAgent.slice(0, 240),
+        ]
+      );
+    } else {
+      for (const reqItem of Object.values(this.localData.authSecurity.methodChanges)) {
+        if (reqItem.userId === input.userId && !reqItem.completedAt && !reqItem.invalidatedAt) {
+          reqItem.invalidatedAt = nowIso;
+          reqItem.updatedAt = nowIso;
+        }
+      }
+      this.localData.authSecurity.methodChanges[input.id] = {
+        id: input.id,
+        userId: input.userId,
+        fromMethod: input.fromMethod,
+        toMethod: input.toMethod,
+        newPasswordHash: input.newPasswordHash,
+        newTotpSecretEnc: input.newTotpSecretEnc,
+        otpHash: input.otpHash,
+        expiresAt: input.expiresAt,
+        attempts: 0,
+        maxAttempts: 5,
+        resendAvailableAt: input.resendAvailableAt,
+        completedAt: null,
+        invalidatedAt: null,
+        ipAddress: input.ipAddress.slice(0, 120),
+        userAgent: input.userAgent.slice(0, 240),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.saveLocalStore();
+    }
+    return (await this.getMethodChangeRequest(input.id))!;
+  }
+
+  async getMethodChangeRequest(id: string): Promise<AuthMethodChangeRequestRecord | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.pool) {
+      const res = await this.pool.query<{
+        id: string;
+        user_id: string;
+        from_method: PrimaryAuthMethod;
+        to_method: PrimaryAuthMethod;
+        new_password_hash: string;
+        new_totp_secret_enc: string | null;
+        otp_hash: string;
+        expires_at: Date | string;
+        attempts: number;
+        max_attempts: number;
+        resend_available_at: Date | string;
+        completed_at: Date | string | null;
+        invalidated_at: Date | string | null;
+        ip_address: string;
+        user_agent: string;
+        created_at: Date | string;
+        updated_at: Date | string;
+      }>('SELECT * FROM auth_method_change_requests WHERE id = $1', [id]);
+      const r = res.rows[0];
+      if (!r) return null;
+      const toIso = (v: Date | string | null) =>
+        v ? (v instanceof Date ? v.toISOString() : new Date(v).toISOString()) : null;
+      return {
+        id: r.id,
+        userId: r.user_id,
+        fromMethod: r.from_method,
+        toMethod: r.to_method,
+        newPasswordHash: r.new_password_hash || '',
+        newTotpSecretEnc: r.new_totp_secret_enc || null,
+        otpHash: r.otp_hash || '',
+        expiresAt: toIso(r.expires_at) || '',
+        attempts: Number(r.attempts || 0),
+        maxAttempts: Number(r.max_attempts || 5),
+        resendAvailableAt: toIso(r.resend_available_at) || '',
+        completedAt: toIso(r.completed_at),
+        invalidatedAt: toIso(r.invalidated_at),
+        ipAddress: r.ip_address || '',
+        userAgent: r.user_agent || '',
+        createdAt: toIso(r.created_at) || '',
+        updatedAt: toIso(r.updated_at) || '',
+      };
+    }
+    const local = this.localData.authSecurity.methodChanges[id];
+    return local ? { ...local } : null;
+  }
+
+  async incrementMethodChangeAttempts(id: string): Promise<{ attempts: number; invalidated: boolean }> {
+    await this.init();
+    if (this.pool) {
+      const res = await this.pool.query<{ attempts: number; invalidated_at: Date | null }>(
+        `UPDATE auth_method_change_requests
+         SET attempts = attempts + 1,
+             invalidated_at = CASE WHEN attempts + 1 >= max_attempts THEN COALESCE(invalidated_at, NOW()) ELSE invalidated_at END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING attempts, invalidated_at`,
+        [id]
+      );
+      const row = res.rows[0];
+      if (!row) return { attempts: 0, invalidated: true };
+      return { attempts: Number(row.attempts), invalidated: Boolean(row.invalidated_at) };
+    }
+    const local = this.localData.authSecurity.methodChanges[id];
+    if (!local) return { attempts: 0, invalidated: true };
+    local.attempts += 1;
+    let invalidated = Boolean(local.invalidatedAt);
+    if (local.attempts >= local.maxAttempts && !local.invalidatedAt) {
+      local.invalidatedAt = new Date().toISOString();
+      invalidated = true;
+    }
+    local.updatedAt = new Date().toISOString();
+    this.saveLocalStore();
+    return { attempts: local.attempts, invalidated };
+  }
+
+  async completeAuthMethodChange(input: {
+    changeId: string;
+    userId: string;
+    toMethod: PrimaryAuthMethod;
+    newPasswordHash: string;
+    newTotpSecretEnc: string | null;
+    recoveryCodesHashes: string[];
+  }): Promise<{ ok: true; securityStatus: UserSecurityStatusRecord } | { ok: false; reason: string }> {
+    await this.init();
+    const nowIso = new Date().toISOString();
+    const twoFactorMethod = input.toMethod === 'AUTHENTICATOR' ? 'totp' : 'email_otp';
+
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL app.allow_auth_method_change = 'true'`);
+        const reqRes = await client.query<{
+          id: string;
+          user_id: string;
+          completed_at: Date | null;
+          invalidated_at: Date | null;
+          expires_at: Date | string;
+        }>(
+          `SELECT id, user_id, completed_at, invalidated_at, expires_at
+           FROM auth_method_change_requests
+           WHERE id = $1 AND user_id = $2
+           FOR UPDATE`,
+          [input.changeId, input.userId]
+        );
+        const reqRow = reqRes.rows[0];
+        if (!reqRow || reqRow.completed_at || reqRow.invalidated_at || Date.now() > new Date(reqRow.expires_at).getTime()) {
+          await client.query('ROLLBACK');
+          return { ok: false, reason: 'Method change request is expired or already consumed.' };
+        }
+
+        await client.query(
+          `UPDATE auth_method_change_requests SET completed_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [input.changeId]
+        );
+
+        await client.query(
+          `UPDATE users
+           SET auth_method = $2,
+               password_hash = $3,
+               totp_secret_enc = $4,
+               recovery_codes_hashes = $5::jsonb,
+               auth_method_changed_at = NOW(),
+               two_factor_verified = TRUE,
+               data = data
+                 || jsonb_build_object(
+                      'authMethod', $2::text,
+                      'twoFactorMethod', $6::text,
+                      'authMethodChangedAt', $7::text,
+                      'twoFactorVerified', true,
+                      'updatedAt', $7::text
+                    )
+                 - 'passwordHash'
+                 - 'totpSecretEnc'
+                 - 'recoveryCodesHashes',
+               updated_at = NOW()
+           WHERE id = $1`,
+          [
+            input.userId,
+            input.toMethod,
+            input.toMethod === 'EMAIL' ? input.newPasswordHash : '',
+            input.toMethod === 'AUTHENTICATOR' ? input.newTotpSecretEnc : null,
+            JSON.stringify(input.toMethod === 'AUTHENTICATOR' ? input.recoveryCodesHashes : []),
+            twoFactorMethod,
+            nowIso,
+          ]
+        );
+
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+      const securityStatus = await this.incrementUserTokenVersion(input.userId);
+      return { ok: true, securityStatus };
+    }
+
+    const reqLocal = this.localData.authSecurity.methodChanges[input.changeId];
+    if (
+      !reqLocal ||
+      reqLocal.userId !== input.userId ||
+      reqLocal.completedAt ||
+      reqLocal.invalidatedAt ||
+      Date.now() > Date.parse(reqLocal.expiresAt)
+    ) {
+      return { ok: false, reason: 'Method change request is expired or already consumed.' };
+    }
+    const userLocal = this.localData.tables.users?.[input.userId];
+    if (!userLocal) {
+      return { ok: false, reason: 'User account not found.' };
+    }
+    reqLocal.completedAt = nowIso;
+    reqLocal.updatedAt = nowIso;
+    userLocal.authMethod = input.toMethod;
+    userLocal.twoFactorMethod = twoFactorMethod;
+    userLocal.twoFactorVerified = true;
+    userLocal.authMethodChangedAt = nowIso;
+    userLocal.updatedAt = nowIso;
+    if (input.toMethod === 'AUTHENTICATOR') {
+      userLocal.passwordHash = '';
+      userLocal.totpSecretEnc = input.newTotpSecretEnc;
+      userLocal.recoveryCodesHashes = [...input.recoveryCodesHashes];
+    } else {
+      userLocal.passwordHash = input.newPasswordHash;
+      userLocal.totpSecretEnc = null;
+      userLocal.recoveryCodesHashes = [];
+    }
+    this.saveLocalStore();
+    const securityStatus = await this.incrementUserTokenVersion(input.userId);
+    return { ok: true, securityStatus };
+  }
+
   async appendAuthAuditLog(entry: {
     userId?: string;
     userName?: string;
     email?: string;
+    authMethod?: string;
     activityType: string;
     activityStatus: 'Success' | 'Failed';
     ipAddress?: string;
@@ -1900,6 +2791,7 @@ export class AwsDatabaseService {
       userId: String(entry.userId || '').slice(0, 128),
       userName: String(entry.userName || '').slice(0, 160),
       email: String(entry.email || '').toLowerCase().slice(0, 160),
+      authMethod: String(entry.authMethod || '').slice(0, 32),
       activityType: String(entry.activityType || '').slice(0, 80),
       activityStatus: entry.activityStatus === 'Success' ? 'Success' : 'Failed',
       occurredAt: new Date().toISOString(),
@@ -1911,13 +2803,14 @@ export class AwsDatabaseService {
     if (this.pool) {
       await this.pool.query(
         `INSERT INTO auth_audit_logs
-          (id, user_id, user_name, email, activity_type, activity_status, occurred_at, ip_address, device_browser, remarks)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          (id, user_id, user_name, email, auth_method, activity_type, activity_status, occurred_at, ip_address, device_browser, remarks)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           record.id,
           record.userId,
           record.userName,
           record.email,
+          record.authMethod || '',
           record.activityType,
           record.activityStatus,
           record.occurredAt,
@@ -1958,7 +2851,7 @@ export class AwsDatabaseService {
 
       if (search) {
         const p = pushParam(`%${search}%`);
-        clauses.push(`(LOWER(user_name) LIKE ${p} OR LOWER(email) LIKE ${p} OR LOWER(user_id) LIKE ${p} OR LOWER(remarks) LIKE ${p})`);
+        clauses.push(`(LOWER(user_name) LIKE ${p} OR LOWER(email) LIKE ${p} OR LOWER(user_id) LIKE ${p} OR LOWER(auth_method) LIKE ${p} OR LOWER(remarks) LIKE ${p})`);
       }
       if (activityType) {
         clauses.push(`activity_type = ${pushParam(activityType)}`);
@@ -1986,8 +2879,8 @@ export class AwsDatabaseService {
         `SELECT
            COUNT(*)::text AS total,
            COUNT(*) FILTER (WHERE activity_type = 'LOGIN_SUCCESS' AND activity_status = 'Success')::text AS ok_logins,
-           COUNT(*) FILTER (WHERE activity_type = 'LOGIN_FAILED')::text AS failed_logins,
-           COUNT(*) FILTER (WHERE activity_type IN ('FORGOT_PASSWORD_INITIATED', 'PASSWORD_RESET_COMPLETED', 'PASSWORD_RESET_FAILED'))::text AS pwd_resets
+           COUNT(*) FILTER (WHERE activity_type IN ('LOGIN_FAILED', 'LOGIN_METHOD_MISMATCH'))::text AS failed_logins,
+           COUNT(*) FILTER (WHERE activity_type IN ('FORGOT_PASSWORD_INITIATED', 'PASSWORD_RESET_COMPLETED', 'PASSWORD_RESET_FAILED', 'TOTP_RECOVERY_REBOUND'))::text AS pwd_resets
          FROM auth_audit_logs
          ${whereSql}`,
         params
@@ -1999,6 +2892,7 @@ export class AwsDatabaseService {
         user_id: string;
         user_name: string;
         email: string;
+        auth_method: string;
         activity_type: string;
         activity_status: 'Success' | 'Failed';
         occurred_at: Date | string;
@@ -2006,7 +2900,7 @@ export class AwsDatabaseService {
         device_browser: string;
         remarks: string;
       }>(
-        `SELECT id, user_id, user_name, email, activity_type, activity_status, occurred_at, ip_address, device_browser, remarks
+        `SELECT id, user_id, user_name, email, COALESCE(auth_method, '') AS auth_method, activity_type, activity_status, occurred_at, ip_address, device_browser, remarks
          FROM auth_audit_logs
          ${whereSql}
          ORDER BY occurred_at DESC
@@ -2021,6 +2915,7 @@ export class AwsDatabaseService {
           userId: r.user_id,
           userName: r.user_name,
           email: r.email,
+          authMethod: r.auth_method || '',
           activityType: r.activity_type,
           activityStatus: r.activity_status,
           occurredAt: r.occurred_at instanceof Date ? r.occurred_at.toISOString() : new Date(r.occurred_at).toISOString(),
@@ -2048,7 +2943,7 @@ export class AwsDatabaseService {
         if (fromMs !== null && ts < fromMs) return false;
         if (toMs !== null && ts > toMs) return false;
         if (search) {
-          const hay = `${item.userId} ${item.userName} ${item.email} ${item.remarks}`.toLowerCase();
+          const hay = `${item.userId} ${item.userName} ${item.email} ${item.authMethod || ''} ${item.remarks}`.toLowerCase();
           if (!hay.includes(search)) return false;
         }
         return true;
@@ -2062,13 +2957,14 @@ export class AwsDatabaseService {
       if (row.activityType === 'LOGIN_SUCCESS' && row.activityStatus === 'Success') {
         totalSuccessfulLogins += 1;
       }
-      if (row.activityType === 'LOGIN_FAILED') {
+      if (row.activityType === 'LOGIN_FAILED' || row.activityType === 'LOGIN_METHOD_MISMATCH') {
         totalFailedLogins += 1;
       }
       if (
         row.activityType === 'FORGOT_PASSWORD_INITIATED' ||
         row.activityType === 'PASSWORD_RESET_COMPLETED' ||
-        row.activityType === 'PASSWORD_RESET_FAILED'
+        row.activityType === 'PASSWORD_RESET_FAILED' ||
+        row.activityType === 'TOTP_RECOVERY_REBOUND'
       ) {
         totalPasswordResets += 1;
       }
@@ -2294,6 +3190,8 @@ export class AwsDatabaseService {
           if (tableName === 'users') {
             const safeData = { ...r.data };
             delete safeData.passwordHash;
+            delete safeData.totpSecretEnc;
+            delete safeData.recoveryCodesHashes;
             return { id: r.id, data: safeData };
           }
           return { id: r.id, data: r.data };
@@ -2315,6 +3213,8 @@ export class AwsDatabaseService {
         if (bucketKey === 'users') {
           const safeData = { ...data };
           delete safeData.passwordHash;
+          delete safeData.totpSecretEnc;
+          delete safeData.recoveryCodesHashes;
           return { id, data: safeData };
         }
         return { id, data };

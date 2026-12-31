@@ -26,6 +26,8 @@ function sanitizeRecordForClient(table: string, rec: StoredRecord): StoredRecord
   if (table !== 'users') return rec;
   const copy = { ...rec.data };
   delete copy.passwordHash;
+  delete copy.totpSecretEnc;
+  delete copy.recoveryCodesHashes;
   return { id: rec.id, data: copy };
 }
 
@@ -121,11 +123,30 @@ export function mountAwsDataRoutes(app: Express, authCfg: AwsAuthConfig, db: Aws
     }
 
     if (table === 'users') {
+      if (op.data) {
+        for (const forbiddenSecretKey of ['passwordHash', 'totpSecretEnc', 'recoveryCodesHashes']) {
+          if (forbiddenSecretKey in op.data) {
+            return {
+              ok: false,
+              error: `Direct modification of ${forbiddenSecretKey} is forbidden; use authentication endpoints.`,
+            };
+          }
+        }
+      }
+      const existing = await db.getDoc(op.path);
+      if (op.data && 'authMethod' in op.data) {
+        const currentMethod = existing?.data?.authMethod || 'EMAIL';
+        if (op.data.authMethod !== currentMethod) {
+          return {
+            ok: false,
+            error: 'Authentication method cannot be altered directly; use the authenticated Change Authentication Method flow.',
+          };
+        }
+      }
       if (ctx.isSuperAdmin) return { ok: true };
       if (target.docId !== ctx.identity.uid || op.type === 'delete') {
         return { ok: false, error: 'Only the Super User can modify or delete other staff accounts.' };
       }
-      const existing = await db.getDoc(op.path);
       if (!existing) {
         const reqRole = String(op.data?.role || 'viewer');
         if (reqRole !== 'operator' && reqRole !== 'viewer') {
@@ -137,6 +158,7 @@ export function mountAwsDataRoutes(app: Express, authCfg: AwsAuthConfig, db: Aws
       const protectedKeys = [
         'role',
         'accountStatus',
+        'authMethod',
         'canAccessSalesOrder',
         'canEditCustomerMaster',
         'canEditItemMaster',
